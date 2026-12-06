@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Pmu\Photonicat.OpenWrt.Pmu.csproj" />
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Pmu.Transport\Photonicat.OpenWrt.Pmu.Transport.csproj" />
+  </ItemGroup>
+
+</Project>

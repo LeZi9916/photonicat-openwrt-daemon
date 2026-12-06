@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Pmu\Photonicat.OpenWrt.Pmu.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+</Project>

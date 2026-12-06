@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>pcat-manager</AssemblyName>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Control\Photonicat.OpenWrt.Control.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Pmu\Photonicat.OpenWrt.Pmu.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Transport\Photonicat.OpenWrt.Pmu.Transport.csproj" />
+  </ItemGroup>
+
+</Project>

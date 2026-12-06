@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Control\Photonicat.OpenWrt.Control.csproj" />
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Rpcd\Photonicat.OpenWrt.Rpcd.csproj" />
+  </ItemGroup>
+
+</Project>
