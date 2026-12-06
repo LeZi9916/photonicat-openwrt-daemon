@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+artifacts/
+publish/
+TestResults/
+
+# IDE and editor state
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userprefs
+
+# Local reference checkouts (baseline sources are not part of this repository)
+_ref/
+
+# Local runtime data
+*.sock
+*.log
+*.pid
+*.db
