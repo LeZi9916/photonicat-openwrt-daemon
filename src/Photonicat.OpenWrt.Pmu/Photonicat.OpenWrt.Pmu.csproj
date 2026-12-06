@@ -6,8 +6,4 @@
     <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Transport\Photonicat.OpenWrt.Pmu.Transport.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-  </ItemGroup>
-
 </Project>

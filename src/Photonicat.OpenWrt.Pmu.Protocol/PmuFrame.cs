@@ -79,6 +79,39 @@ public readonly struct PmuFrame
         bool needsAck,
         out int written)
     {
+        return TryEncodeFrame(
+            destination,
+            PmuProtocolConstants.HostSource,
+            PmuProtocolConstants.PmuDestination,
+            command,
+            payload,
+            frameNumber,
+            needsAck,
+            out written);
+    }
+
+    /// <summary>
+    /// Encodes a frame with explicit source and destination addresses.
+    /// </summary>
+    /// <param name="destination">Buffer that receives the encoded frame.</param>
+    /// <param name="source">Source address to encode.</param>
+    /// <param name="destinationAddress">Destination address to encode.</param>
+    /// <param name="command">Command to encode.</param>
+    /// <param name="payload">Payload to encode; may be empty.</param>
+    /// <param name="frameNumber">Frame number to encode.</param>
+    /// <param name="needsAck">Whether the receiver must acknowledge the frame.</param>
+    /// <param name="written">Receives the number of bytes written when encoding succeeds.</param>
+    /// <returns><see langword="true"/> when the frame was encoded.</returns>
+    public static bool TryEncodeFrame(
+        Span<byte> destination,
+        byte source,
+        byte destinationAddress,
+        PmuCommand command,
+        ReadOnlySpan<byte> payload,
+        ushort frameNumber,
+        bool needsAck,
+        out int written)
+    {
         written = 0;
 
         if (payload.Length > PmuProtocolConstants.MaximumPayloadLength)
@@ -95,8 +128,8 @@ public readonly struct PmuFrame
         }
 
         destination[0] = PmuProtocolConstants.StartOfFrame;
-        destination[1] = PmuProtocolConstants.HostSource;
-        destination[2] = PmuProtocolConstants.PmuDestination;
+        destination[1] = source;
+        destination[2] = destinationAddress;
         BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(3, 2), frameNumber);
         BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(5, 2), (ushort)length);
         BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(7, 2), (ushort)command);
