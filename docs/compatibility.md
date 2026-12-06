@@ -1,0 +1,54 @@
+# Compatibility with the baseline
+
+The baseline is the `v1` branch of `photonicat/rockchip_rk3568_pcat_manager` at commit `6f16e4a`.
+This document lists every intentional deviation, its reason, its scope and how to reproduce it.
+
+## Removed features
+
+| Removed | Reason | Impact |
+|---|---|---|
+| Modem management (`modem-manager`, libusb detection, `quectel-cm` supervision, modem GPIO through libgpiod, rfkill switching, 5G failure reset) | Owned by LuCI and mwan3 | The five socket commands `modem-status-get`, `modem-rfkill-mode-set`, `modem-network-setup`, `modem-network-get` and `network-route-mode-get` no longer exist. Nobody powers the modem on any more: that has to be covered by another service. |
+| Routing policy (interface polling through ubus, mwan3 status and restart, ping based connectivity check, route mode) | Owned by mwan3 | The daemon never brings interfaces up or down and never restarts mwan3. |
+| `[Hardware]` and `[Modem]` configuration keys, `Debug/ModemExternalExecStdoutLog` | Only used by the removed features | The keys are ignored; an existing configuration file keeps working. |
+
+## Added behaviour
+
+| Added | Reason | Impact |
+|---|---|---|
+| `[PowerManager] ModemPowerClass` (0, 1, 2; default 0) | The baseline derived the modem power class from the USB modem to pick the discharge curve and the shutdown voltage | Configure the class explicitly; otherwise the general shutdown voltage and the normal discharge curve are used. |
+| Socket command `net-status-led-set` | The baseline drove the network status LED from the route mode, which no longer exists | The LED is only changed on request; the daemon never drives it automatically. |
+| rpcd exec plugin (`/usr/libexec/rpcd/pcat`) | LuCI needs a ubus object | New deployment artefact; see `docs/operations.md`. |
+
+## Behaviour that changed on purpose
+
+| Change | Baseline | Now | Reason |
+|---|---|---|---|
+| Schedule `action` default | The variable was declared outside the loop and never initialised, so a missing `action` inherited the previous element | Every element starts with `action = false` | The baseline behaviour is undefined for the first element. |
+| Shutdown evaluation flag | The match flag was never reset inside the loop | The first matching entry triggers the shutdown and the loop stops | The baseline relied on idempotence; the observable result is the same. |
+| Frame parser garbage handling | One garbage byte stayed in the buffer | All bytes before the next start-of-frame byte are dropped | Avoids a slowly growing buffer. |
+| Serial write result | The write result variable was uninitialised when the loop broke before the first write | The result is always defined | Removes a spurious port close. |
+| User configuration save | Saving reported success even when the write failed | `Save` returns `false` and the caller logs a warning | Makes failures visible. |
+| Output buffer limit | The per connection output buffer was cleared above 2 MiB | Responses are written immediately, so the buffer cannot grow | No client visible difference for realistic responses. |
+| Response write chunking | Responses were written in 4096 byte chunks | Responses are written in one call | No client visible difference. |
+
+## Behaviour kept even though it looks like a defect
+
+- The socket returns nothing for invalid JSON, a missing command and unknown commands.
+- `charge-percentage` is scaled by one hundred, while the statefs file holds the unclamped
+  percentage with six decimals.
+- The statefs and `/dev/fake_battery` files are rewritten on every status report, and
+  `/dev/fake_battery` is written twice.
+- The board temperature reads `-40` when a status report does not carry the temperature field.
+- `charger-on-auto-start` accepts any timeout, and `countdown` may be negative.
+- Day-of-week bits are stored and returned unchanged while the comparison runs in UTC, so a
+  schedule configured in local time can be off by one day across a timezone boundary.
+- SIGTERM without a preceding SIGUSR1 starts the reboot handshake, so stopping the service
+  reboots the device.
+
+## Reproducing the differences
+
+- Unit tests pin the changed and the kept behaviour; `dotnet test --solution Photonicat.OpenWrt.sln`
+  (or `dotnet run --project tests/<project>`) shows them.
+- The baseline sources are not part of this repository. Clone the `v1` branch of the upstream
+  repository at commit `6f16e4a` to compare `src/pmu-manager.c`, `src/controller.c` and
+  `src/main.c` with the assemblies listed in `docs/design.md`.
