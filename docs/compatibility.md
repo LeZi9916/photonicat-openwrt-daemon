@@ -23,6 +23,8 @@ This document lists every intentional deviation, its reason, its scope and how t
 
 | Change | Baseline | Now | Reason |
 |---|---|---|---|
+| Serial port configuration | libc helpers `tcgetattr`, `cfmakeraw`, `cfsetispeed`, `cfsetospeed`, `tcsetattr` | kernel `ioctl(TCGETS/TCSETS)` with the kernel termios layout | musl and glibc use different `struct termios` layouts; on the tested device the libc call failed with `EINVAL`. The resulting settings are identical. |
+| Log levels on standard error | informational and more severe levels | informational and more severe levels | The first implementation inverted the comparison and dropped warnings and errors when file logging was off; fixed and covered by tests. |
 | Schedule `action` default | The variable was declared outside the loop and never initialised, so a missing `action` inherited the previous element | Every element starts with `action = false` | The baseline behaviour is undefined for the first element. |
 | Shutdown evaluation flag | The match flag was never reset inside the loop | The first matching entry triggers the shutdown and the loop stops | The baseline relied on idempotence; the observable result is the same. |
 | Frame parser garbage handling | One garbage byte stayed in the buffer | All bytes before the next start-of-frame byte are dropped | Avoids a slowly growing buffer. |
@@ -44,6 +46,17 @@ This document lists every intentional deviation, its reason, its scope and how t
   schedule configured in local time can be off by one day across a timezone boundary.
 - SIGTERM without a preceding SIGUSR1 starts the reboot handshake, so stopping the service
   reboots the device.
+
+## Findings from the device test
+
+- The init script on the tested device touches `/tmp/pcat-manager-shutdown.tmp` before stopping the
+  daemon, while the baseline source and this daemon look for `/tmp/pcat-shutdown.tmp`. A system
+  shutdown therefore does not start the PMU handshake unless the two names match. The daemon keeps
+  the baseline path; align the init script or extend the check when a controlled shutdown matters.
+- The PMU firmware on the tested device reports `RA2E1240103000`, which predates every command the
+  v2 branch gates by firmware version. Only the v1 command set is used, so nothing is lost.
+- Stopping the baseline daemon needs `SIGUSR1` first; otherwise the PMU watchdog resets the host
+  within about five seconds.
 
 ## Reproducing the differences
 

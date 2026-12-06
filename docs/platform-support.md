@@ -23,7 +23,7 @@
 | Check | Command | Result |
 |---|---|---|
 | Build | `dotnet build Photonicat.OpenWrt.sln` | 0 warnings, 0 errors |
-| Unit tests | `dotnet run --project tests/<project>` for each of the six test projects | 198 tests, 0 failures, 3 skipped |
+| Unit tests | `dotnet run --project tests/<project>` for each of the seven test projects | 210 tests, 0 failures, 3 skipped |
 | Formatting | `dotnet format Photonicat.OpenWrt.sln --verify-no-changes` | clean |
 | Diff hygiene | `git diff --check` | clean |
 
@@ -35,21 +35,38 @@ domain socket, which the build sandbox does not provide.
 sandbox because the sandbox blocks named pipes, which the test host uses for its connection to
 `dotnet test`; the same test assemblies were executed directly instead.
 
+## Verified on a Photonicat v1 device
+
+Device: `photonicatWrt 25.02.0`, target `rockchip/armv8`, kernel 6.12.28, musl libc, aarch64.
+The daemon was published as a self-contained, trimmed `linux-musl-arm64` build and run from
+`/tmp`; the baseline daemon was stopped first with `SIGUSR1` and `SIGTERM`, which leaves the PMU
+watchdog disabled and therefore does not reboot the device.
+
+| Check | Result |
+|---|---|
+| Binary starts on musl | yes; a missing configuration exits with code 1 like the baseline |
+| Serial port | opened `/dev/ttyS4` at 115200 baud |
+| Start-up sequence | schedule, charger auto start, voltage thresholds, firmware version, power-on event, watchdog |
+| Firmware version | `RA2E1240103000` read from the PMU |
+| Wall clock | host clock set from the PMU clock on the first status report |
+| Status reports | parsed continuously; `pmu-status` and the mirrors agree (`battery-voltage` 4283 mV, mirror `Voltage` 4283000) |
+| Host mirrors | `/run/state/namespaces/Battery/*` and `/dev/fake_battery` rewritten by the daemon |
+| Heartbeat and watchdog | device stayed up for the whole session (uptime kept increasing, no log warnings) |
+| Control socket | all seven commands answered over `/tmp/pcat-manager.sock` |
+| ubus | `ubus list pcat`, `ubus call pcat pmu_status`, `pmu_fw_version_get`, the two getters and all three setters answered; deferred actions ran after the response and `/etc/pcat-manager-userdata.conf` was written |
+
 ## Not verified
 
-The following items need a Linux arm64 environment or the device itself. None of them was executed,
-and a successful build does not imply that they work.
+The following items still need a Linux arm64 environment or the device itself. None of them was
+executed, and a successful build does not imply that they work.
 
-- NativeAOT publish and linking for `linux-arm64`, and the resulting binary size.
-- Real serial traffic: frame timing, the three retries, port recovery and the heartbeat.
-- The status report layout of the current PMU firmware, in particular offsets 15 to 19. The
-  baseline daemon and the kernel module disagree about them; the daemon follows the baseline.
-- `settimeofday` behaviour and the PMU clock synchronisation.
-- Consumers of `/run/state/namespaces/Battery` and `/dev/fake_battery`.
-- The rpcd plugin against a real rpcd and ubus, including the blob message type numbers used in the
-  `list` output.
-- The procd init script.
-- The shutdown and reboot handshakes and the SIGTERM and SIGUSR1 behaviour.
+- NativeAOT publish and linking for `linux-arm64`, and the resulting binary size. The device test
+  used a self-contained, trimmed build because NativeAOT cannot be cross-compiled from Windows.
+- The shutdown and reboot handshakes, and the SIGTERM and SIGUSR1 sequences beyond the clean stop
+  that was exercised.
+- `PMU_REQUEST_FACTORY_RESET`, which runs `pcat-factory-reset.sh` and erases the PMU data flash.
+- The procd init script and the permanent installation paths.
+- Long running stability beyond the test session.
 
 ## Suggested verification order on the device
 
