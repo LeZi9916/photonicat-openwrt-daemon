@@ -1,7 +1,7 @@
+using Microsoft.Extensions.Logging;
 using System;
 using System.Globalization;
 using System.IO;
-using Microsoft.Extensions.Logging;
 
 namespace Photonicat.OpenWrt.Daemon;
 

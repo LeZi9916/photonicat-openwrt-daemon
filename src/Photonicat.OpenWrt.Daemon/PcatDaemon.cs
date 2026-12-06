@@ -1,12 +1,12 @@
-using System;
-using System.Runtime.InteropServices;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Photonicat.OpenWrt.Config;
 using Photonicat.OpenWrt.Control;
 using Photonicat.OpenWrt.Pmu;
 using Photonicat.OpenWrt.Pmu.Transport;
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Photonicat.OpenWrt.Daemon;
 
