@@ -1,0 +1,41 @@
+# Configuration of the Photonicat v1 daemon.
+#
+# Keys of the removed modem and routing features (the [Hardware] and [Modem] sections) are
+# ignored, so an existing file keeps working.
+
+[PowerManager]
+# Serial port connected to the PMU MCU.
+SerialDevice=/dev/ttyS4
+SerialBaud=115200
+
+# Battery voltage in millivolts below which the PMU shuts the host down. Only values from 3000
+# up to 3699 are accepted; anything else disables the threshold.
+AutoShutdownVoltageGeneral=0
+AutoShutdownVoltageLTE=0
+AutoShutdownVoltage5G=3600
+
+# LED and charger thresholds in millivolts. Zero leaves the PMU setting alone.
+LEDHighVoltage=0
+LEDMediumVoltage=0
+LEDLowVoltage=0
+LEDWorkLowVoltage=0
+StartupVoltage=0
+ChargerLimitVoltage=0
+ChargerFastVoltage=0
+BatteryFullThreshold=4100
+
+# Charger voltage below which the device counts as running on battery.
+BatteryChargeDetectionThreshold=4200
+
+# Modem power class used to pick the discharge curve and the shutdown voltage:
+# 0 = no modem or generic modem, 1 = LTE, 2 = 5G.
+ModemPowerClass=0
+
+# Battery curves: eleven strictly decreasing voltages, 100 percent first.
+BatteryDischargeTableNormal=4100;4040;3980;3920;3870;3820;3790;3770;3740;3680;3450
+BatteryDischargeTable5G=4050;3980;3930;3890;3850;3815;3780;3740;3700;3655;3610
+BatteryChargeTable=4100;4085;4067;4040;4003;3942;3880;3825;3780;3725;3600
+
+[Debug]
+# Non-zero writes every log level to /tmp/pcat-manager.log.
+OutputLog=0
