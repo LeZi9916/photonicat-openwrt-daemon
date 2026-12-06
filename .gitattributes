@@ -7,6 +7,10 @@
 *.sln text eol=crlf
 *.slnx text eol=crlf
 
+# Repository rule files keep the CRLF line endings they were authored with.
+AGENTS.md text eol=crlf
+.editorconfig text eol=crlf
+
 *.md text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
