@@ -56,7 +56,7 @@ public sealed class PcatLoggerProvider : ILoggerProvider
 
         _file?.WriteLine(line);
 
-        if (level <= LogLevel.Information)
+        if (level >= LogLevel.Information)
         {
             _error.WriteLine(line);
         }
