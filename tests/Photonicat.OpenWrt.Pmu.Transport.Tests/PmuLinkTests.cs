@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Photonicat.OpenWrt.Pmu.Protocol;
 using Photonicat.OpenWrt.Pmu.Transport;
+using Photonicat.OpenWrt.TestSupport;
 using System;
 using System.Collections.Generic;
 using Xunit;

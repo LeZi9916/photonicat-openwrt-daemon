@@ -1,6 +1,6 @@
 using System;
 
-namespace Photonicat.OpenWrt.Pmu.Transport.Tests;
+namespace Photonicat.OpenWrt.TestSupport;
 
 /// <summary>
 /// Deterministic clock whose timestamp advances only when the test asks for it.
@@ -25,5 +25,14 @@ public sealed class FakeTimeProvider : TimeProvider
     public void Advance(long microseconds)
     {
         _timestamp += microseconds;
+    }
+
+    /// <summary>
+    /// Moves the clock to an absolute point in time.
+    /// </summary>
+    /// <param name="timestamp">Timestamp the clock is moved to.</param>
+    public void SetUtcNow(DateTimeOffset timestamp)
+    {
+        _timestamp = timestamp.ToUnixTimeMilliseconds() * 1000L;
     }
 }

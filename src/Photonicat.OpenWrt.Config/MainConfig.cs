@@ -108,29 +108,29 @@ public sealed class MainConfig
     {
         ArgumentNullException.ThrowIfNull(keyFile);
 
-        const string section = "PowerManager";
+        const string PowerManagerSection = "PowerManager";
 
         return new MainConfig
         {
-            SerialDevice = keyFile.GetString(section, "SerialDevice"),
-            SerialBaud = keyFile.GetInteger(section, "SerialBaud"),
+            SerialDevice = keyFile.GetString(PowerManagerSection, "SerialDevice"),
+            SerialBaud = keyFile.GetInteger(PowerManagerSection, "SerialBaud"),
             AutoShutdownVoltageGeneral = ReadAutoShutdownVoltage(keyFile, "AutoShutdownVoltageGeneral"),
             AutoShutdownVoltageLte = ReadAutoShutdownVoltage(keyFile, "AutoShutdownVoltageLTE"),
             AutoShutdownVoltage5G = ReadAutoShutdownVoltage(keyFile, "AutoShutdownVoltage5G"),
-            LedHighVoltage = keyFile.GetInteger(section, "LEDHighVoltage"),
-            LedMediumVoltage = keyFile.GetInteger(section, "LEDMediumVoltage"),
-            LedLowVoltage = keyFile.GetInteger(section, "LEDLowVoltage"),
-            LedWorkLowVoltage = keyFile.GetInteger(section, "LEDWorkLowVoltage"),
-            StartupVoltage = keyFile.GetInteger(section, "StartupVoltage"),
-            ChargerLimitVoltage = keyFile.GetInteger(section, "ChargerLimitVoltage"),
-            ChargerFastVoltage = keyFile.GetInteger(section, "ChargerFastVoltage"),
-            BatteryFullThreshold = keyFile.GetInteger(section, "BatteryFullThreshold"),
-            BatteryChargeDetectionThreshold = keyFile.GetInteger(section, "BatteryChargeDetectionThreshold"),
+            LedHighVoltage = keyFile.GetInteger(PowerManagerSection, "LEDHighVoltage"),
+            LedMediumVoltage = keyFile.GetInteger(PowerManagerSection, "LEDMediumVoltage"),
+            LedLowVoltage = keyFile.GetInteger(PowerManagerSection, "LEDLowVoltage"),
+            LedWorkLowVoltage = keyFile.GetInteger(PowerManagerSection, "LEDWorkLowVoltage"),
+            StartupVoltage = keyFile.GetInteger(PowerManagerSection, "StartupVoltage"),
+            ChargerLimitVoltage = keyFile.GetInteger(PowerManagerSection, "ChargerLimitVoltage"),
+            ChargerFastVoltage = keyFile.GetInteger(PowerManagerSection, "ChargerFastVoltage"),
+            BatteryFullThreshold = keyFile.GetInteger(PowerManagerSection, "BatteryFullThreshold"),
+            BatteryChargeDetectionThreshold = keyFile.GetInteger(PowerManagerSection, "BatteryChargeDetectionThreshold"),
             ModemPowerClass = ReadModemPowerClass(keyFile),
             OutputLog = keyFile.GetInteger("Debug", "OutputLog") != 0,
-            BatteryDischargeTableNormal = keyFile.GetIntegerList(section, "BatteryDischargeTableNormal"),
-            BatteryDischargeTable5G = keyFile.GetIntegerList(section, "BatteryDischargeTable5G"),
-            BatteryChargeTable = keyFile.GetIntegerList(section, "BatteryChargeTable"),
+            BatteryDischargeTableNormal = keyFile.GetIntegerList(PowerManagerSection, "BatteryDischargeTableNormal"),
+            BatteryDischargeTable5G = keyFile.GetIntegerList(PowerManagerSection, "BatteryDischargeTable5G"),
+            BatteryChargeTable = keyFile.GetIntegerList(PowerManagerSection, "BatteryChargeTable"),
         };
     }
 

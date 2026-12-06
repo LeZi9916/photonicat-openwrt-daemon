@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj" />
     <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Pmu.Transport\Photonicat.OpenWrt.Pmu.Transport.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.TestSupport\Photonicat.OpenWrt.TestSupport.csproj" />
   </ItemGroup>
 
 </Project>
