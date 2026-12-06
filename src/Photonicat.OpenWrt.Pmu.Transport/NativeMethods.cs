@@ -4,15 +4,59 @@ using System.Runtime.InteropServices;
 namespace Photonicat.OpenWrt.Pmu.Transport;
 
 /// <summary>
+/// Termios attribute block as defined by the Linux kernel ABI.
+/// </summary>
+/// <remarks>
+/// The kernel layout is identical for every libc on the same architecture, which is why the port
+/// uses <c>TCGETS</c> and <c>TCSETS</c> instead of the libc helpers: glibc mirrors this layout,
+/// while musl uses a different one (32 control characters plus private speed fields) and converts
+/// internally. The block is 44 bytes: four flag words, the line discipline, nineteen control
+/// characters and the two speed fields.
+/// </remarks>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct KernelTermios
+{
+    /// <summary>Input mode flags.</summary>
+    public uint InputFlags;
+
+    /// <summary>Output mode flags.</summary>
+    public uint OutputFlags;
+
+    /// <summary>Control mode flags.</summary>
+    public uint ControlFlags;
+
+    /// <summary>Local mode flags.</summary>
+    public uint LocalFlags;
+
+    /// <summary>Line discipline.</summary>
+    public byte Line;
+
+    /// <summary>Control characters; the kernel defines nineteen of them.</summary>
+    public fixed byte ControlCharacters[NativeMethods.KernelControlCharacterCount];
+
+    /// <summary>Input speed.</summary>
+    public uint InputSpeed;
+
+    /// <summary>Output speed.</summary>
+    public uint OutputSpeed;
+}
+
+/// <summary>
 /// P/Invoke declarations for the POSIX functions used by the serial port implementation.
 /// </summary>
 internal static partial class NativeMethods
 {
-    /// <summary>Number of control characters in <see cref="Termios"/>.</summary>
-    internal const int ControlCharacterCount = 19;
+    /// <summary>Number of control characters in the kernel termios block.</summary>
+    internal const int KernelControlCharacterCount = 19;
 
-    /// <summary>Expected size of <see cref="Termios"/> on the generic Linux ABI.</summary>
+    /// <summary>Expected size of <see cref="KernelTermios"/>.</summary>
     internal const int ExpectedTermiosSize = 44;
+
+    /// <summary>Index of the minimum read character count in the control character array.</summary>
+    internal const int VMinIndex = 6;
+
+    /// <summary>Index of the read timeout in the control character array.</summary>
+    internal const int VTimeIndex = 5;
 
     /// <summary>Open for reading and writing.</summary>
     internal const int OpenReadWrite = 0x02;
@@ -22,15 +66,6 @@ internal static partial class NativeMethods
 
     /// <summary>Open in non-blocking mode.</summary>
     internal const int OpenNonBlocking = 0x800;
-
-    /// <summary>Index of the minimum read character count in the control character array.</summary>
-    internal const int VMinIndex = 6;
-
-    /// <summary>Index of the read timeout in the control character array.</summary>
-    internal const int VTimeIndex = 5;
-
-    /// <summary>Apply the configuration immediately.</summary>
-    internal const int SetAttributesNow = 0;
 
     /// <summary>Discard both the input and the output buffer.</summary>
     internal const int FlushBoth = 2;
@@ -43,6 +78,9 @@ internal static partial class NativeMethods
 
     /// <summary>Error number returned when an operation would block.</summary>
     internal const int WouldBlock = 11;
+
+    /// <summary>Mask of the baud rate bits in the control flags.</summary>
+    internal const uint BaudRateMask = 0x100F;
 
     /// <summary>Character size mask of the control flags.</summary>
     internal const uint CharacterSizeMask = 0x30;
@@ -70,13 +108,19 @@ internal static partial class NativeMethods
 
     /// <summary>Input flags cleared by the PMU port configuration.</summary>
     internal const uint InputFlagsToClear =
-        0x01 | 0x02 | 0x08 | 0x10 | 0x20 | 0x40 | 0x100 | 0x400 | 0x800 | 0x1000;
+        0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80 | 0x100 | 0x400 | 0x800 | 0x1000;
 
     /// <summary>Local flags cleared by the PMU port configuration.</summary>
-    internal const uint LocalFlagsToClear = 0x01 | 0x02 | 0x08 | 0x10 | 0x8000;
+    internal const uint LocalFlagsToClear = 0x01 | 0x02 | 0x08 | 0x40 | 0x8000;
 
     /// <summary>Output flags cleared by the PMU port configuration.</summary>
     internal const uint OutputFlagsToClear = 0x01;
+
+    /// <summary>Request code that reads the termios attributes.</summary>
+    internal const nuint GetTermiosRequest = 0x5401;
+
+    /// <summary>Request code that writes the termios attributes.</summary>
+    internal const nuint SetTermiosRequest = 0x5402;
 
     /// <summary>
     /// Opens a file descriptor.
@@ -126,47 +170,14 @@ internal static partial class NativeMethods
     internal static unsafe partial int Poll(PollDescriptor* descriptors, nuint count, int timeoutMilliseconds);
 
     /// <summary>
-    /// Reads the current termios attributes.
+    /// Performs a device control operation.
     /// </summary>
-    /// <param name="descriptor">Descriptor to query.</param>
-    /// <param name="attributes">Receives the attributes.</param>
+    /// <param name="descriptor">Descriptor to operate on.</param>
+    /// <param name="request">Request code.</param>
+    /// <param name="termios">Termios block passed to the kernel.</param>
     /// <returns>Zero on success, or a negative value on error.</returns>
-    [LibraryImport("libc", EntryPoint = "tcgetattr", SetLastError = true)]
-    internal static partial int GetAttributes(int descriptor, out Termios attributes);
-
-    /// <summary>
-    /// Applies termios attributes.
-    /// </summary>
-    /// <param name="descriptor">Descriptor to configure.</param>
-    /// <param name="attributes">Attributes to apply.</param>
-    /// <returns>Zero on success, or a negative value on error.</returns>
-    [LibraryImport("libc", EntryPoint = "tcsetattr", SetLastError = true)]
-    internal static partial int SetAttributes(int descriptor, ref Termios attributes);
-
-    /// <summary>
-    /// Switches the attributes to raw mode.
-    /// </summary>
-    /// <param name="attributes">Attributes to modify.</param>
-    [LibraryImport("libc", EntryPoint = "cfmakeraw")]
-    internal static partial void MakeRaw(ref Termios attributes);
-
-    /// <summary>
-    /// Sets the input speed.
-    /// </summary>
-    /// <param name="attributes">Attributes to modify.</param>
-    /// <param name="speed">Speed constant.</param>
-    /// <returns>Zero on success, or a negative value on error.</returns>
-    [LibraryImport("libc", EntryPoint = "cfsetispeed", SetLastError = true)]
-    internal static partial int SetInputSpeed(ref Termios attributes, uint speed);
-
-    /// <summary>
-    /// Sets the output speed.
-    /// </summary>
-    /// <param name="attributes">Attributes to modify.</param>
-    /// <param name="speed">Speed constant.</param>
-    /// <returns>Zero on success, or a negative value on error.</returns>
-    [LibraryImport("libc", EntryPoint = "cfsetospeed", SetLastError = true)]
-    internal static partial int SetOutputSpeed(ref Termios attributes, uint speed);
+    [LibraryImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    internal static partial int IoctlTermios(int descriptor, nuint request, ref KernelTermios termios);
 
     /// <summary>
     /// Discards buffered data.
@@ -178,7 +189,7 @@ internal static partial class NativeMethods
     internal static partial int Flush(int descriptor, int queue);
 
     /// <summary>
-    /// Translates a baud rate into the POSIX speed constant.
+    /// Translates a baud rate into the kernel speed constant.
     /// </summary>
     /// <param name="baudRate">Baud rate to translate.</param>
     /// <param name="speed">Receives the speed constant when the rate is supported.</param>

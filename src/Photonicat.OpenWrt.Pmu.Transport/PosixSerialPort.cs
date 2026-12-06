@@ -32,12 +32,6 @@ public sealed unsafe class PosixSerialPort : ISerialPort
             throw new PlatformNotSupportedException("The PMU serial port is only supported on Linux.");
         }
 
-        if (Marshal.SizeOf<Termios>() != NativeMethods.ExpectedTermiosSize)
-        {
-            throw new PlatformNotSupportedException(
-                $"Unsupported termios layout size {Marshal.SizeOf<Termios>()}.");
-        }
-
         Close();
 
         var flags = NativeMethods.OpenReadWrite | NativeMethods.OpenNoControlTerminal | NativeMethods.OpenNonBlocking;
@@ -151,36 +145,39 @@ public sealed unsafe class PosixSerialPort : ISerialPort
         Close();
     }
 
-    private static void Configure(int descriptor, int baudRate)
+    private static unsafe void Configure(int descriptor, int baudRate)
     {
-        if (NativeMethods.GetAttributes(descriptor, out var attributes) != 0)
+        if (Marshal.SizeOf<KernelTermios>() != NativeMethods.ExpectedTermiosSize)
+        {
+            throw new PlatformNotSupportedException(
+                $"Unsupported kernel termios layout size {Marshal.SizeOf<KernelTermios>()}.");
+        }
+
+        KernelTermios attributes = default;
+
+        if (NativeMethods.IoctlTermios(descriptor, NativeMethods.GetTermiosRequest, ref attributes) != 0)
         {
             throw new IOException($"Failed to read serial port attributes (errno {Marshal.GetLastPInvokeError()}).");
         }
-
-        NativeMethods.MakeRaw(ref attributes);
 
         if (!NativeMethods.TryGetSpeed((uint)baudRate, out var speed))
         {
             NativeMethods.TryGetSpeed(115200, out speed);
         }
 
-        if (NativeMethods.SetInputSpeed(ref attributes, speed) != 0 ||
-            NativeMethods.SetOutputSpeed(ref attributes, speed) != 0)
-        {
-            throw new IOException($"Failed to set the serial port speed (errno {Marshal.GetLastPInvokeError()}).");
-        }
-
+        attributes.InputFlags &= ~NativeMethods.InputFlagsToClear;
+        attributes.OutputFlags &= ~NativeMethods.OutputFlagsToClear;
+        attributes.LocalFlags &= ~NativeMethods.LocalFlagsToClear;
         attributes.ControlFlags &= ~(
             NativeMethods.CharacterSizeMask |
             NativeMethods.ParityEnable |
             NativeMethods.ParityOdd |
             NativeMethods.StopBits |
-            NativeMethods.HardwareFlowControl);
-        attributes.ControlFlags |= NativeMethods.CharacterSize8 | NativeMethods.LocalLine | NativeMethods.ReadEnable;
-        attributes.InputFlags &= ~NativeMethods.InputFlagsToClear;
-        attributes.LocalFlags &= ~NativeMethods.LocalFlagsToClear;
-        attributes.OutputFlags &= ~NativeMethods.OutputFlagsToClear;
+            NativeMethods.HardwareFlowControl |
+            NativeMethods.BaudRateMask);
+        attributes.ControlFlags |= NativeMethods.CharacterSize8 | NativeMethods.LocalLine | NativeMethods.ReadEnable | speed;
+        attributes.InputSpeed = speed;
+        attributes.OutputSpeed = speed;
         attributes.ControlCharacters[NativeMethods.VMinIndex] = 1;
         attributes.ControlCharacters[NativeMethods.VTimeIndex] = 0;
 
@@ -189,7 +186,7 @@ public sealed unsafe class PosixSerialPort : ISerialPort
             throw new IOException($"Failed to flush the serial port (errno {Marshal.GetLastPInvokeError()}).");
         }
 
-        if (NativeMethods.SetAttributes(descriptor, ref attributes) != 0)
+        if (NativeMethods.IoctlTermios(descriptor, NativeMethods.SetTermiosRequest, ref attributes) != 0)
         {
             throw new IOException($"Failed to apply serial port attributes (errno {Marshal.GetLastPInvokeError()}).");
         }
