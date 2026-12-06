@@ -1,7 +1,7 @@
+using Photonicat.OpenWrt.Rpcd;
 using System;
 using System.Linq;
 using System.Text.Json;
-using Photonicat.OpenWrt.Rpcd;
 using Xunit;
 
 namespace Photonicat.OpenWrt.Rpcd.Tests;
@@ -26,7 +26,7 @@ public sealed class RpcdMethodCatalogTests
         var root = document.RootElement;
 
         Assert.Equal(JsonValueKind.Object, root.ValueKind);
-        Assert.Equal(0, root.GetProperty("pmu_status").EnumerateObject().Count());
+        Assert.Empty(root.GetProperty("pmu_status").EnumerateObject());
         Assert.Equal(BlobMessageTypes.Array, root.GetProperty("schedule_power_event_set").GetProperty("event_list").GetInt32());
         Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("charger_on_auto_start_set").GetProperty("state").GetInt32());
         Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("charger_on_auto_start_set").GetProperty("timeout").GetInt32());
@@ -42,7 +42,7 @@ public sealed class RpcdMethodCatalogTests
 
         using var document = JsonDocument.Parse(request);
         Assert.Equal("pmu-status", document.RootElement.GetProperty("command").GetString());
-        Assert.Equal(1, document.RootElement.EnumerateObject().Count());
+        Assert.Single(document.RootElement.EnumerateObject());
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public sealed class RpcdMethodCatalogTests
         Assert.True(RpcdMethodCatalog.TryBuildRequest("net_status_led_set", arguments.RootElement, out var request));
 
         using var document = JsonDocument.Parse(request);
-        Assert.Equal(1, document.RootElement.EnumerateObject().Count());
+        Assert.Single(document.RootElement.EnumerateObject());
     }
 
     [Fact]

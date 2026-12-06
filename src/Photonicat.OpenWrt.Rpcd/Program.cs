@@ -1,10 +1,10 @@
+using Photonicat.OpenWrt.Control;
 using System;
 using System.Buffers;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Photonicat.OpenWrt.Control;
 
 namespace Photonicat.OpenWrt.Rpcd;
 
