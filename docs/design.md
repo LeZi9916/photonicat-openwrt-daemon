@@ -8,7 +8,8 @@
 | `Photonicat.OpenWrt.Pmu.Transport` | `ISerialPort` abstraction, the POSIX termios implementation and the stop-and-wait link layer. | Protocol |
 | `Photonicat.OpenWrt.Pmu` | `PmuManager`: start-up sequence, heartbeat, status handling, host mirrors, schedule evaluation, shutdown and reboot handshakes. | Protocol, Transport, Config |
 | `Photonicat.OpenWrt.Config` | Key file reader and writer, main and user configuration models with the baseline validation rules. | – |
-| `Photonicat.OpenWrt.Control` | NUL framed message reader, response builder, command dispatcher, Unix socket server and client. | Config, Pmu, Protocol |
+| `Photonicat.OpenWrt.CpuScheduler` | CPU frequency control, core hotplug, load prediction, thermal curves, restore point and heartbeat. | Config |
+| `Photonicat.OpenWrt.Control` | NUL framed message reader, response builder, command dispatcher, Unix socket server and client. | Config, CpuScheduler, Pmu, Protocol |
 | `Photonicat.OpenWrt.Daemon` | Entry point, logger, link pump, tick loop, signal handling. | all of the above |
 | `Photonicat.OpenWrt.Rpcd` | rpcd exec plugin that maps ubus methods to control socket commands. | Control |
 
@@ -34,6 +35,10 @@ serial port ──► PmuLink ──► PmuManager ──► host mirrors (state
   baseline setters.
 - The rpcd plugin is a separate process: it translates ubus arguments into a control socket
   request and prints the response object.
+- The CPU scheduler is optional and off by default. When it is enabled it owns the frequency
+  domain: `/proc/stat` feeds the load predictor, the predictor and the thermal curves feed the
+  policy engine, and the engine writes `scaling_setspeed`, `cpu*/online` and the passive thermal
+  trips. It publishes an immutable status snapshot that the control commands read.
 
 ## Threading and timing
 
@@ -47,6 +52,10 @@ serial port ──► PmuLink ──► PmuManager ──► host mirrors (state
 - Protocol timing uses the monotonic timestamp of `TimeProvider`; wall clock reads are only used
   for the PMU clock synchronisation and the schedule comparison. Both are injectable, which is how
   the tests stay deterministic.
+- The CPU scheduler runs its own loop on a dedicated task and takes its timing from the same
+  injectable `TimeProvider`; `Tick()` is public so the tests drive it without a timer. It never
+  blocks the link pump or the control socket, and it restores the kernel state before any PMU
+  handshake starts.
 
 ## NativeAOT
 

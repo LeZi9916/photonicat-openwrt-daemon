@@ -18,6 +18,9 @@ This document lists every intentional deviation, its reason, its scope and how t
 | `[PowerManager] ModemPowerClass` (0, 1, 2; default 0) | The baseline derived the modem power class from the USB modem to pick the discharge curve and the shutdown voltage | Configure the class explicitly; otherwise the general shutdown voltage and the normal discharge curve are used. |
 | Socket command `net-status-led-set` | The baseline drove the network status LED from the route mode, which no longer exists | The LED is only changed on request; the daemon never drives it automatically. |
 | rpcd exec plugin (`/usr/libexec/rpcd/pcat`) | LuCI needs a ubus object | New deployment artefact; see `docs/operations.md`. |
+| CPU scheduler with load prediction, core hotplug and its own thermal curve | The kernel governor reacts after the fact and cannot use the device specific efficiency knee | Disabled by default; when enabled it takes `scaling_governor` over (`userspace`) and raises the passive kernel thermal trips. The critical trip, the zone `mode` and `emul_temp` are never touched. See `docs/cpu-scheduler.md`. |
+| `/etc/pcat-manager-cpu.conf` and `/usr/libexec/pcat-cpu-restore` | The scheduler needs its own configuration and a restore path that survives a crash | New conffile and new binary; the watchdog is started and stopped by the init script. |
+| Six socket commands for the scheduler and their ubus methods | LuCI has to read and adjust the scheduler | `cpu-scheduler-*` and `cpu-thermal-*`; a rejected request answers `ok: 0` and an `error`, unlike the baseline commands that stay silent. |
 
 ## Behaviour that changed on purpose
 

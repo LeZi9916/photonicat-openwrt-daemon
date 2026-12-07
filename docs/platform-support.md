@@ -108,7 +108,7 @@ by hand over the baseline package.
 | Check | Command | Result |
 |---|---|---|
 | Build | `dotnet build Photonicat.OpenWrt.sln` | 0 warnings, 0 errors |
-| Unit tests | `dotnet run --project tests/<project>` for each of the seven test projects | 210 tests, 0 failures, 3 skipped |
+| Unit tests | `dotnet run --project tests/<project>` for each of the eight test projects | 334 tests, 0 failures, 3 skipped |
 | Formatting | `dotnet format Photonicat.OpenWrt.sln --verify-no-changes` | clean |
 | Diff hygiene | `git diff --check` | clean |
 
@@ -175,6 +175,16 @@ executed, and a successful build does not imply that they work.
   mapping in `packaging/openwrt/Makefile` covers `arm64`, `arm`, `x86`, `x64`, `ppc64le` and
   `riscv64`, and the unsupported case is rejected by `Build/Compile`, but none of the other
   mappings was executed.
+- The CPU scheduler on a device. The unit tests use fake sysfs, procfs and thermal sources; none of
+  the following was executed on hardware: switching `scaling_governor` to `userspace` and writing
+  `scaling_setspeed`, raising the passive thermal trips and reading them back, taking a core
+  offline and bringing it back, the real hotplug latency, the emergency hand-back to the kernel and
+  the watchdog restore of `/usr/libexec/pcat-cpu-restore`.
+- The power saving of the scheduler. `time_in_state`, the temperatures and the battery runtime were
+  not measured, so the sweet spot is derived from the supply voltages the device reports, not from
+  a measured curve.
+- RK3568B2 boards. The device used here reports `rockchip,rk3568`; the scheduler reads the
+  operating points and their voltages at run time, but a B2 board was not available.
 
 ## Suggested verification order on the device
 

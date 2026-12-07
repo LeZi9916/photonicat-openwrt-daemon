@@ -93,8 +93,10 @@ writer emits the two gzip segments itself.
 |---|---|---|
 | `/usr/bin/pcat-manager` | 0755 | daemon binary |
 | `/usr/libexec/rpcd/pcat` | 0755 | rpcd exec plugin (ubus object `pcat`) |
+| `/usr/libexec/pcat-cpu-restore` | 0755 | restores the CPU state the scheduler changed; also runs as a watchdog |
 | `/etc/init.d/pcat-manager` | 0755 | init script |
 | `/etc/pcat-manager.conf` | 0644 | configuration, declared as a conffile |
+| `/etc/pcat-manager-cpu.conf` | 0644 | CPU scheduler configuration (`Enable=0`), declared as a conffile |
 
 ## Metadata
 
