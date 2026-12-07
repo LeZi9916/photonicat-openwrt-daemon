@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />
+    <ProjectReference Include="..\..\src\Photonicat.OpenWrt.CpuScheduler\Photonicat.OpenWrt.CpuScheduler.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.TestSupport\Photonicat.OpenWrt.TestSupport.csproj" />
+  </ItemGroup>
+
+</Project>

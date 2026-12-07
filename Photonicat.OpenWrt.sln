@@ -6,6 +6,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Config",
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Control", "src\Photonicat.OpenWrt.Control\Photonicat.OpenWrt.Control.csproj", "{D8ACE809-A66C-4331-8EA7-0EFE2DF60441}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.CpuScheduler", "src\Photonicat.OpenWrt.CpuScheduler\Photonicat.OpenWrt.CpuScheduler.csproj", "{7C4E1D2A-9B3F-4A56-8E21-0D5F6B7A9C31}"
+EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Daemon", "src\Photonicat.OpenWrt.Daemon\Photonicat.OpenWrt.Daemon.csproj", "{CB995C62-2935-4DBF-AB65-07C566A86079}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Pmu.Protocol", "src\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj", "{0D590D60-9D5F-4EF6-9ACE-573A67ACDF05}"
@@ -19,6 +21,8 @@ EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Config.Tests", "tests\Photonicat.OpenWrt.Config.Tests\Photonicat.OpenWrt.Config.Tests.csproj", "{9DC36514-AC97-4681-89BE-47F931546257}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Control.Tests", "tests\Photonicat.OpenWrt.Control.Tests\Photonicat.OpenWrt.Control.Tests.csproj", "{3904C557-21F0-46C7-B7DF-4EB647A58D66}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.CpuScheduler.Tests", "tests\Photonicat.OpenWrt.CpuScheduler.Tests\Photonicat.OpenWrt.CpuScheduler.Tests.csproj", "{2B8F5C31-6D4A-4E7B-9C25-8A1F3E7D5B64}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Photonicat.OpenWrt.Daemon.Tests", "tests\Photonicat.OpenWrt.Daemon.Tests\Photonicat.OpenWrt.Daemon.Tests.csproj", "{1D0A3B8B-2714-423B-BDBB-93385CFBB850}"
 EndProject
@@ -46,6 +50,10 @@ Global
 		{D8ACE809-A66C-4331-8EA7-0EFE2DF60441}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D8ACE809-A66C-4331-8EA7-0EFE2DF60441}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{D8ACE809-A66C-4331-8EA7-0EFE2DF60441}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7C4E1D2A-9B3F-4A56-8E21-0D5F6B7A9C31}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7C4E1D2A-9B3F-4A56-8E21-0D5F6B7A9C31}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7C4E1D2A-9B3F-4A56-8E21-0D5F6B7A9C31}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7C4E1D2A-9B3F-4A56-8E21-0D5F6B7A9C31}.Release|Any CPU.Build.0 = Release|Any CPU
 		{CB995C62-2935-4DBF-AB65-07C566A86079}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{CB995C62-2935-4DBF-AB65-07C566A86079}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{CB995C62-2935-4DBF-AB65-07C566A86079}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -74,6 +82,10 @@ Global
 		{3904C557-21F0-46C7-B7DF-4EB647A58D66}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3904C557-21F0-46C7-B7DF-4EB647A58D66}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{3904C557-21F0-46C7-B7DF-4EB647A58D66}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2B8F5C31-6D4A-4E7B-9C25-8A1F3E7D5B64}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2B8F5C31-6D4A-4E7B-9C25-8A1F3E7D5B64}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2B8F5C31-6D4A-4E7B-9C25-8A1F3E7D5B64}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2B8F5C31-6D4A-4E7B-9C25-8A1F3E7D5B64}.Release|Any CPU.Build.0 = Release|Any CPU
 		{1D0A3B8B-2714-423B-BDBB-93385CFBB850}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{1D0A3B8B-2714-423B-BDBB-93385CFBB850}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1D0A3B8B-2714-423B-BDBB-93385CFBB850}.Release|Any CPU.ActiveCfg = Release|Any CPU
