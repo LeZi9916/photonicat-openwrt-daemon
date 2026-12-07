@@ -230,7 +230,11 @@ Four cores at 1992000 kHz pushed the CPU zone to about 70 °C within seconds, wh
 original passive trip of the kernel; with `KernelThermal=Raise` the curve of the daemon is the only
 thing that limits the frequency in that range.
 
-Not verified: the daemon integration (control socket, rpcd plugin, ubus) on the device. Stopping the
-PMU daemon to run a second one reboots the device through the PMU watchdog, so the socket and ubus
-paths are covered by unit tests only. The package installation of the new files was not executed
-either.
+Not verified: the package installation of the new files. The daemon, the rpcd plugin, the init
+script, `/etc/pcat-manager-cpu.conf` and `/usr/libexec/pcat-cpu-restore` were installed by hand
+and the device was rebooted; `opkg` still reports the previous version.
+
+The daemon integration was verified afterwards on the running daemon: `cpu_scheduler_config_get`
+answers, `cpu_scheduler_enable_set` with `{"state":1}` switched the governor to `userspace`, raised
+both passive trips and wrote the restore point, `cpu_scheduler_status_get` reported the sweet spot
+of 1416000 kHz, and disabling restored the governor, the limits, the cores and all three trips.

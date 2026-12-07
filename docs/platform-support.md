@@ -176,9 +176,9 @@ executed, and a successful build does not imply that they work.
   `riscv64`, and the unsupported case is rejected by `Build/Compile`, but none of the other
   mappings was executed.
 - The CPU scheduler on a device. `docs/cpu-scheduler.md` lists the 34 checks that passed with a
-  throwaway host driving the scheduler against the real sysfs, procfs and thermal sources. The
-  daemon integration (control socket, rpcd plugin, ubus) and the package installation of the new
-  files are still unverified: stopping the PMU daemon to run a second one reboots the device.
+  throwaway host driving the scheduler against the real sysfs, procfs and thermal sources, and the
+  ubus checks that passed on the running daemon afterwards. The package installation of the new
+  files was not executed: the files were installed by hand and the device was rebooted.
 - The power saving of the scheduler. `time_in_state`, the temperatures and the battery runtime were
   not measured, so the sweet spot is derived from the supply voltages the device reports, not from
   a measured curve. Only the temperature under a four core load at 1992000 kHz was observed
