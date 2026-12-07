@@ -21,3 +21,5 @@ _ref/
 *.log
 *.pid
 *.db
+
+dist/

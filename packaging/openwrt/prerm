@@ -1,0 +1,5 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+# The init script disables the PMU watchdog before stopping, so this does not reboot the device.
+/etc/init.d/pcat-manager stop 2>/dev/null
+exit 0
