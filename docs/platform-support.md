@@ -55,6 +55,54 @@ Results of the published binaries:
 | Missing global symbols against the device `/lib/libc.so` | none (`nm -D` on both sides) |
 | Size | 12.1 MB daemon, 9.6 MB rpcd plugin, both unstripped |
 
+## OpenWrt build system integration
+
+`packaging/openwrt/Makefile` builds the package inside an OpenWrt SDK or buildroot, so the daemon
+can be selected in `menuconfig` and built together with the rest of the image. The Makefile
+publishes both NativeAOT binaries with the OpenWrt cross toolchain, which means the binaries are
+linked against the toolchain libc and need no sysroot patch.
+
+Verified with `openwrt-sdk-25.12.6-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64` (sha256
+`2a45cbfa7e6cce588d006039205afba03bd242e90d2df4dc442920716a642ce0`) on an Ubuntu 24.04.1 x86_64
+host with `.NET SDK 11.0.100`:
+
+```sh
+# in the package directory of the SDK
+mkdir -p package/photonicat-manager
+cp <repo>/packaging/openwrt/{Makefile,pcat-manager.init,pcat-manager.conf,aot-link-wrapper.sh} \
+    package/photonicat-manager/
+echo 'CONFIG_PACKAGE_photonicat-manager=y' >> .config
+make defconfig
+make package/photonicat-manager/compile
+```
+
+Two details are specific to this combination:
+
+- The ILCompiler adds `--target=<triple>` to the compiler and linker command when the build host
+  and the target architecture differ. The OpenWrt gcc is a cross compiler already and rejects that
+  option, so the publish runs through `aot-link-wrapper.sh`, which removes it and forwards every
+  other argument. An empty `TargetTriple` does not suppress it.
+- `PKG_SOURCE_URL` and `PKG_SOURCE_VERSION` are not passed on the command line of a full `make`,
+  because every package inherits command line variables and the toolchain packages would then try
+  to download from the same URL. Override them in the package Makefile or in `rules.mk` instead.
+
+Results of the SDK build:
+
+| Check | Value |
+|---|---|
+| Package formats | `photonicat-manager_0.1.0-r1_aarch64_generic.ipk` and `photonicat-manager-0.1.0-r1.apk` |
+| Type | ELF 64-bit LSB pie executable, ARM aarch64, stripped by `rstrip.sh` |
+| Interpreter | `/lib/ld-musl-aarch64.so.1` |
+| Needed libraries | `libc.so`, `libgcc_s.so.1` |
+| Dependency scan | `pkginfo/photonicat-manager.missing` is not created; both libraries are provided |
+| Control metadata | `Depends: libc, libgcc1`, `Conflicts: pcat-manager-v1`, conffile `/etc/pcat-manager.conf` |
+| Size | 2.97 MB daemon, 2.38 MB rpcd plugin |
+| Installed on the device | `opkg install` upgraded to `0.1.0-r1`; `ubus call pcat pmu_status`, `pmu_fw_version_get`, the host mirrors and `packaging/openwrt/verify.sh` all passed |
+
+The OpenWrt ipk control file has no `Replaces` field, so only `Conflicts: pcat-manager-v1` is
+declared. The package built by `packaging/build_packages.py` declares both, because it is installed
+by hand over the baseline package.
+
 ## Verified in this repository
 
 | Check | Command | Result |
@@ -123,6 +171,10 @@ executed, and a successful build does not imply that they work.
   `restart`, but the device was not rebooted after the installation.
 - Long running stability of the shutdown and reboot paths beyond the single runs above.
 - The apk package on a target with apk-tools; only the ipk was installed.
+- The SDK build on another architecture: only `aarch64_generic` was built. The architecture
+  mapping in `packaging/openwrt/Makefile` covers `arm64`, `arm`, `x86`, `x64`, `ppc64le` and
+  `riscv64`, and the unsupported case is rejected by `Build/Compile`, but none of the other
+  mappings was executed.
 
 ## Suggested verification order on the device
 

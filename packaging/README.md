@@ -1,5 +1,33 @@
 # Packaging
 
+There are two ways to build the OpenWrt packages for the daemon:
+
+| Way | Use it when |
+|---|---|
+| `packaging/openwrt/Makefile` | the package is built inside an OpenWrt SDK or buildroot and selected in `menuconfig` |
+| `packaging/build_packages.py` | already published binaries are packaged by hand, without an OpenWrt SDK |
+
+The Makefile publishes both NativeAOT binaries with the OpenWrt cross toolchain, so it needs the
+.NET SDK on the build host and no separate cross build. See `docs/platform-support.md` for the
+verified SDK build, the `--target=<triple>` linker wrapper and the resulting package metadata.
+
+## Build with the OpenWrt SDK
+
+```sh
+mkdir -p package/photonicat-manager
+cp <repo>/packaging/openwrt/{Makefile,pcat-manager.init,pcat-manager.conf,aot-link-wrapper.sh} \
+    package/photonicat-manager/
+echo 'CONFIG_PACKAGE_photonicat-manager=y' >> .config
+make defconfig
+make package/photonicat-manager/compile
+```
+
+The package directory needs these four files next to each other; the Makefile installs the init
+script and the configuration from its own directory and builds the wrapper into
+`$(PKG_BUILD_DIR)`.
+
+## Build with build_packages.py
+
 `build_packages.py` builds the OpenWrt packages for the daemon. It produces both formats used by
 OpenWrt:
 
@@ -74,6 +102,13 @@ The default package name is `photonicat-manager` and the default version is `0.1
 declares `Replaces: pcat-manager-v1` and `Conflicts: pcat-manager-v1`, because it installs the same
 paths as the package currently on the device. Use `--no-replace` when the old package has already
 been removed.
+
+The package built by `packaging/openwrt/Makefile` differs in two ways:
+
+- It declares `Conflicts: pcat-manager-v1` only. The OpenWrt control file has no `Replaces` field.
+- It depends on `libc` and `libgcc`. The binaries link against `libgcc_s.so.1`, which the
+  `libgcc1` package of the target provides. `build_packages.py` uses `--depends libc` by default
+  because the device it was tested on already has `libgcc1` installed.
 
 The init script deviates from the one shipped with the baseline package in three ways:
 
