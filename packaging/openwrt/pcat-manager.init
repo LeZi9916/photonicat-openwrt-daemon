@@ -4,13 +4,15 @@ START=09
 STOP=89
 
 start() {
-	service_start /usr/bin/pcat-manager
+	# -D detaches the process, so start-stop-daemon returns instead of waiting for it.
+	service_start /usr/bin/pcat-manager -D
 }
 
 stop() {
 	# Disable the PMU watchdog first: a bare SIGTERM starts the reboot handshake and
-	# the device resets about a minute later.
-	killall -USR1 pcat-manager 2>/dev/null
+	# the device resets about a minute later. service_signal matches the executable path;
+	# killall would also signal this script, because its process name is pcat-manager.
+	service_signal /usr/bin/pcat-manager
 	service_stop /usr/bin/pcat-manager
 }
 
