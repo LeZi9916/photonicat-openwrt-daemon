@@ -47,6 +47,8 @@ DAEMON_PATH = "usr/bin/pcat-manager"
 RPDC_PATH = "usr/libexec/rpcd/pcat"
 INIT_PATH = "etc/init.d/pcat-manager"
 CONFIG_PATH = "etc/pcat-manager.conf"
+CPU_CONFIG_PATH = "etc/pcat-manager-cpu.conf"
+RESTORE_PATH = "usr/libexec/pcat-cpu-restore"
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,15 @@ def split_list(value: str) -> tuple[str, ...]:
 def read_skeleton(skeleton: Path) -> dict[str, bytes]:
     """Read the maintainer scripts and the init and configuration files."""
 
-    required = ("pcat-manager.init", "pcat-manager.conf", "postinst", "prerm", "conffiles")
+    required = (
+        "pcat-manager.init",
+        "pcat-manager.conf",
+        "pcat-manager-cpu.conf",
+        "pcat-cpu-restore.sh",
+        "postinst",
+        "prerm",
+        "conffiles",
+    )
     files: dict[str, bytes] = {}
 
     for name in required:
@@ -153,6 +163,8 @@ def build_payload(args: argparse.Namespace, skeleton: dict[str, bytes]) -> list[
         PackageFile(DAEMON_PATH, check_binary(args.daemon, "daemon"), 0o755),
         PackageFile(INIT_PATH, skeleton["pcat-manager.init"], 0o755),
         PackageFile(CONFIG_PATH, skeleton["pcat-manager.conf"], 0o644),
+        PackageFile(CPU_CONFIG_PATH, skeleton["pcat-manager-cpu.conf"], 0o644),
+        PackageFile(RESTORE_PATH, skeleton["pcat-cpu-restore.sh"], 0o755),
     ]
 
     if args.rpcd is not None:

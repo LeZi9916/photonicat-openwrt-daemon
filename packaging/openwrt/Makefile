@@ -97,6 +97,7 @@ endef
 
 define Package/photonicat-manager/conffiles
 /etc/pcat-manager.conf
+/etc/pcat-manager-cpu.conf
 endef
 
 # Both programs are single file NativeAOT executables, so the package carries no runtime files.
@@ -104,11 +105,13 @@ endef
 # the service. The configuration keeps mode 0644, like the package built by
 # packaging/build_packages.py.
 define Package/photonicat-manager/install
-	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec/rpcd $(1)/etc/init.d
+	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec/rpcd $(1)/usr/libexec $(1)/etc/init.d
 	$(INSTALL_BIN) $(PCAT_DAEMON_OUT)/pcat-manager $(1)/usr/bin/pcat-manager
 	$(INSTALL_BIN) $(PCAT_RPCD_OUT)/pcat $(1)/usr/libexec/rpcd/pcat
+	$(INSTALL_BIN) ./pcat-cpu-restore.sh $(1)/usr/libexec/pcat-cpu-restore
 	$(INSTALL_BIN) ./pcat-manager.init $(1)/etc/init.d/pcat-manager
 	$(INSTALL_DATA) ./pcat-manager.conf $(1)/etc/pcat-manager.conf
+	$(INSTALL_DATA) ./pcat-manager-cpu.conf $(1)/etc/pcat-manager-cpu.conf
 endef
 
 # Publish below the package build directory: the publish output and the intermediate obj and bin

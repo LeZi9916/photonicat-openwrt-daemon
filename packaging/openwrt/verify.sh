@@ -23,6 +23,16 @@ done
 ubus -t 5 call pcat pmu_fw_version_get 2>/dev/null | grep -q version ||
 	fail "ubus call pcat pmu_fw_version_get did not answer"
 
+# The CPU scheduler must answer and must be off: this check never enables it.
+ubus -t 5 call pcat cpu_scheduler_status_get 2>/dev/null | grep -q '"enabled"' ||
+	fail "ubus call pcat cpu_scheduler_status_get did not answer"
+
+[ "$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)" != "userspace" ] ||
+	fail "the CPU scheduler took the frequency domain over"
+
+[ ! -f /tmp/pcat-cpu-scheduler-state.json ] ||
+	fail "a scheduler restore point is left behind"
+
 [ -c /dev/ttyS4 ] || fail "/dev/ttyS4 is missing"
 grep -q capacity /dev/fake_battery 2>/dev/null || fail "/dev/fake_battery was not updated"
 [ -d /run/state/namespaces/Battery ] || fail "the battery mirrors are missing"
