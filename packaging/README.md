@@ -10,12 +10,28 @@ OpenWrt:
 
 The OpenWrt package format is **ipk**; `ipa` is the iOS format and is not used here.
 
+## ipk layout
+
+An ipk is a gzip compressed tar archive with three members:
+
+```
+./debian-binary      "2.0\n"
+./data.tar.gz        payload, directories first as directory members
+./control.tar.gz     control, conffiles, postinst, prerm
+```
+
+The classic `ar` layout is **not** accepted by the opkg on the tested device
+(`opkg version d038e5b6d155784575f62a66a8bb7e874173e92e (2022-02-24)`); it fails with
+`pkg_init_from_file: Malformed package file`. Directory members have to be real directory entries:
+writing them as empty files makes opkg fail with `wfopen: /usr: Is a directory`.
+
 ## Requirements
 
 - Python 3.9 or newer. Only the standard library is used, so the script runs on Linux, macOS and
   Windows and does not need `ar`, `tar`, `gzip` or `apk` on the build host.
 - The published NativeAOT binaries for `linux-arm64`. The script rejects anything that is not an
-  AArch64 ELF file.
+  AArch64 ELF file. The binaries must link against the libc soname of the target, which is
+  `libc.so` on OpenWrt; see `docs/platform-support.md` for the cross build that was verified.
 
 ## Usage
 
@@ -59,10 +75,14 @@ declares `Replaces: pcat-manager-v1` and `Conflicts: pcat-manager-v1`, because i
 paths as the package currently on the device. Use `--no-replace` when the old package has already
 been removed.
 
-The init script deviates from the one shipped with the baseline package in two ways:
+The init script deviates from the one shipped with the baseline package in three ways:
 
-- `stop()` sends `SIGUSR1` before stopping, so stopping the service does not start the PMU reboot
-  handshake and reboot the device.
+- `start()` passes `-D`, like the baseline, so `start-stop-daemon` returns instead of waiting for a
+  foreground daemon.
+- `stop()` sends `SIGUSR1` with `service_signal` before stopping, so stopping the service does not
+  start the PMU reboot handshake and reboot the device. It does not use `killall pcat-manager`,
+  because the shell that runs the init script has the process name `pcat-manager` and would be
+  killed by its own `killall`.
 - `shutdown()` touches `/tmp/pcat-shutdown.tmp`, which is the name the daemon looks for. The
   baseline init script on the tested device uses `/tmp/pcat-manager-shutdown.tmp`, which the daemon
   ignores.
@@ -86,10 +106,25 @@ tar -tzf data.tar.gz
 
 ## Installing on the device
 
+`packaging/openwrt` also holds the device side scripts:
+
+| Script | Purpose |
+|---|---|
+| `deploy.sh` | back up, stop the baseline, smoke test the new binaries, remove `pcat-manager-v1`, install the package, restart rpcd and verify; it rolls back on any failure |
+| `verify.sh` | check the daemon process, the ubus object `pcat` and the host mirrors |
+| `rollback.sh` | reinstall `pcat-manager-v1` from a backup directory and restore the configuration |
+
 ```sh
 scp dist/photonicat-manager_0.1.0_aarch64_generic.ipk photonicat-openwrt:/tmp/
-ssh photonicat-openwrt 'opkg install /tmp/photonicat-manager_0.1.0_aarch64_generic.ipk'
+scp artifacts/aot/daemon/pcat-manager artifacts/aot/rpcd/pcat photonicat-openwrt:/tmp/pcat-aot-src/
+scp packaging/openwrt/deploy.sh packaging/openwrt/verify.sh packaging/openwrt/rollback.sh photonicat-openwrt:/root/pcat-deploy/
+ssh photonicat-openwrt 'sh /root/pcat-deploy/deploy.sh /tmp/photonicat-manager_0.1.0_aarch64_generic.ipk /tmp/pcat-aot-src/pcat-manager /tmp/pcat-aot-src/pcat'
 ```
+
+The smoke test runs the new daemon and plugin from `/tmp` while the baseline package is still
+installed, so a binary that cannot start leaves the device on the baseline. Every backup is kept
+below `/root/pcat-rollback/<timestamp>`; `deploy.sh` prints the matching rollback command, and
+`rollback.sh` without an argument uses the newest backup.
 
 For apk, the package is unsigned, so the target needs
 `apk add --allow-untrusted photonicat-manager-0.1.0.apk`.

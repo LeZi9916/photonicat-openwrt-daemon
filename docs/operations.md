@@ -4,15 +4,20 @@
 
 | Artefact | Target path |
 |---|---|
-| `pcat-manager` (NativeAOT) | `/usr/local/bin/pcat-manager` |
+| `pcat-manager` (NativeAOT) | `/usr/bin/pcat-manager` |
 | `pcat` (NativeAOT, rpcd plugin) | `/usr/libexec/rpcd/pcat` |
-| procd init script | `/etc/init.d/pcat-manager` (mode 755) |
+| init script | `/etc/init.d/pcat-manager` (mode 755) |
 | configuration | `/etc/pcat-manager.conf` |
 | user configuration | `/etc/pcat-manager-userdata.conf` (created on demand) |
 
-Publish both binaries with
-`dotnet publish <project> -c Release -r linux-arm64`, copy them to the paths above, install
-`packaging/openwrt/pcat-manager.init` and start the service:
+The supported way is the ipk package built by `packaging/build_packages.py`; it installs all of
+the files above, enables the init script and starts the daemon. `packaging/openwrt/deploy.sh`
+performs the replacement of `pcat-manager-v1` with a backup, a smoke test and an automatic
+rollback, and `packaging/openwrt/rollback.sh` restores the baseline package. See
+`packaging/README.md`.
+
+For a manual installation, publish both binaries as described in `docs/platform-support.md`, copy
+them to the paths above, install `packaging/openwrt/pcat-manager.init` and start the service:
 
 ```sh
 /etc/init.d/pcat-manager enable
@@ -33,9 +38,12 @@ The rpcd plugin registers the ubus object `pcat` as soon as the file exists in
 Safe stop:
 
 ```sh
-kill -USR1 "$(pidof pcat-manager)"
 /etc/init.d/pcat-manager stop
 ```
+
+The init script sends `SIGUSR1` through `service_signal`, which matches the executable path. Do not
+use `killall pcat-manager` inside an init script: the shell that runs the script has the process
+name `pcat-manager` and would be killed as well, so the stop would never reach `service_stop`.
 
 ## Control socket
 
@@ -104,5 +112,6 @@ written to `/tmp/pcat-manager.log`, which is truncated at start-up.
 | No status updates | `[PowerManager] SerialDevice`, permissions, and that `photonicat-pm.ko` is not loaded |
 | `pmu-fw-version-get` returns an empty string | the PMU did not answer the start-up request; check the serial wiring |
 | Device reboots when the service is stopped | send `SIGUSR1` before stopping |
+| The service does not stop | the init script has to use `service_signal`; `killall pcat-manager` inside an init script also kills the script itself |
 | ubus object `pcat` is missing | the plugin file in `/usr/libexec/rpcd`, and whether rpcd was restarted |
 | Charge limit or schedule lost after a PMU reset | the daemon re-applies the schedule at start-up; the charge limit is not part of this baseline |

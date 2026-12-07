@@ -7,6 +7,7 @@
 | Target platform | Linux arm64 (RK3568), OpenWrt |
 | Runtime | NativeAOT, single file per executable |
 | Development host | Windows with the .NET 11 SDK |
+| NativeAOT build host | WSL2, Alpine 3.24.4 on x86_64, with an aarch64 musl sysroot |
 | Target framework | `net11.0` |
 
 ## Preconditions on the target
@@ -17,6 +18,42 @@
 2. The daemon runs as root: it opens `/dev/ttyS4`, writes `/dev/fake_battery`, creates
    `/run/state/namespaces/Battery` and calls `settimeofday`, which needs `CAP_SYS_TIME`.
 3. `pcat-factory-reset.sh` must exist when the PMU requests a factory reset.
+
+## NativeAOT cross build
+
+NativeAOT links natively, so the binaries were published inside WSL2 on an Alpine 3.24.4 x86_64
+distribution (`.NET SDK 11.0.100`, `clang 22.1.3`, `ld.lld`). The steps that were used:
+
+```sh
+# 1. an aarch64 musl sysroot from the Alpine mirror
+apk --root /opt/aarch64-sysroot --keys-dir /etc/apk/keys \
+    --repositories-file /etc/apk/repositories --arch aarch64 --initdb --no-cache \
+    --allow-untrusted add musl-dev gcc libstdc++ zlib-dev
+
+# 2. OpenWrt names its libc "libc.so", the Alpine sysroot names it "libc.musl-aarch64.so.1".
+#    Replace the soname in a copy of the sysroot libc, otherwise the binaries ask for a
+#    library that does not exist on the device.
+#    (one occurrence of "libc.musl-aarch64.so.1\0" becomes "libc.so" padded with NUL bytes)
+
+# 3. publish
+dotnet publish src/Photonicat.OpenWrt.Daemon/Photonicat.OpenWrt.Daemon.csproj \
+    -c Release -r linux-musl-arm64 -p:PublishAot=true \
+    -p:SysRoot=/opt/aarch64-sysroot -p:LinkerFlavor=lld \
+    -p:CompressSymbols=false -p:StripSymbols=false -o out/daemon
+```
+
+`StripSymbols=false` is used because the host `objcopy` only handles x86 targets; the binaries keep
+their debug information. `CompressSymbols=false` avoids a linker that has to support `-gz=zlib`.
+
+Results of the published binaries:
+
+| Check | Value |
+|---|---|
+| Type | ELF 64-bit LSB pie executable, ARM aarch64 |
+| Interpreter | `/lib/ld-musl-aarch64.so.1` |
+| Needed library | `libc.so` |
+| Missing global symbols against the device `/lib/libc.so` | none (`nm -D` on both sides) |
+| Size | 12.1 MB daemon, 9.6 MB rpcd plugin, both unstripped |
 
 ## Verified in this repository
 
@@ -60,16 +97,32 @@ watchdog disabled and therefore does not reboot the device.
 | Reboot handshake | `SIGTERM` without `SIGUSR1` started the sequence, the PMU acknowledged `WATCHDOG_TIMEOUT_SET`, the daemon exited and the PMU watchdog reset the host; the baseline daemon came back on its own |
 | Plugin against the baseline | the rpcd plugin answered `ubus call pcat pmu_status` while the baseline C daemon owned the control socket |
 
+## Verified with the installed NativeAOT package
+
+The same device, after replacing `pcat-manager-v1` with `photonicat-manager 0.1.0` through
+`packaging/openwrt/deploy.sh`:
+
+| Check | Result |
+|---|---|
+| Smoke test before touching the packages | the NativeAOT daemon started from `/tmp` and answered `pmu_status` through the NativeAOT rpcd plugin |
+| Package removal and install | `opkg remove pcat-manager-v1` and `opkg install photonicat-manager_0.1.0_aarch64_generic.ipk` succeeded |
+| Installed binaries | `/usr/bin/pcat-manager` and `/usr/libexec/rpcd/pcat` match the published sha256 sums |
+| ubus after an rpcd restart | `pmu_status`, `pmu_fw_version_get`, `schedule_power_event_get` and `charger_on_auto_start_get` answered |
+| Host mirrors | `/run/state/namespaces/Battery/*` and `/dev/fake_battery` rewritten by the installed daemon |
+| Init script | `start`, `stop` and `restart` through `/etc/init.d/pcat-manager` stop and start the daemon; `stop` disables the PMU watchdog first, so the device does not reboot |
+| Autostart | `/etc/rc.d/S09pcat-manager` and `/etc/rc.d/K89pcat-manager` are in place |
+| Rollback | `packaging/openwrt/rollback.sh` reinstalled `pcat-manager-v1 1.0.16-18`, restored the configuration and started the baseline daemon again; the deployment was then repeated successfully |
+
 ## Not verified
 
 The following items still need a Linux arm64 environment or the device itself. None of them was
 executed, and a successful build does not imply that they work.
 
-- NativeAOT publish and linking for `linux-arm64`, and the resulting binary size. The device test
-  used a self-contained, trimmed build because NativeAOT cannot be cross-compiled from Windows.
 - `PMU_REQUEST_FACTORY_RESET`, which runs `pcat-factory-reset.sh` and erases the PMU data flash.
-- The procd init script and the permanent installation paths.
+- A full reboot with the installed package: the init script was verified with `start`, `stop` and
+  `restart`, but the device was not rebooted after the installation.
 - Long running stability of the shutdown and reboot paths beyond the single runs above.
+- The apk package on a target with apk-tools; only the ipk was installed.
 
 ## Suggested verification order on the device
 
