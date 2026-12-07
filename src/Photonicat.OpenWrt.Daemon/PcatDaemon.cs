@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Photonicat.OpenWrt.Config;
 using Photonicat.OpenWrt.Control;
+using Photonicat.OpenWrt.CpuScheduler;
 using Photonicat.OpenWrt.Pmu;
 using Photonicat.OpenWrt.Pmu.Transport;
 using System;
@@ -32,6 +33,7 @@ public sealed class PcatDaemon : IAsyncDisposable
     private PmuLink? _link;
     private PmuManager? _pmu;
     private ControlServer? _control;
+    private CpuSchedulerService? _scheduler;
     private CancellationTokenSource? _stopping;
     private PosixSignalRegistration? _sigTerm;
     private PosixSignalRegistration? _sigUsr1;
@@ -81,10 +83,27 @@ public sealed class PcatDaemon : IAsyncDisposable
         _pmu = new PmuManager(_link, _mainConfig, _userConfig, _host, _timeProvider, _loggerFactory.CreateLogger<PmuManager>());
         _pmu.ShutdownRequested += OnShutdownRequested;
 
+        var schedulerConfig = CpuSchedulerConfig.Load(CpuSchedulerOptions.DefaultPath);
+
+        foreach (var warning in schedulerConfig.Warnings)
+        {
+            _logger.LogWarning("CPU scheduler configuration: {Warning}", warning);
+        }
+
+        _scheduler = new CpuSchedulerService(
+            new SysfsCpuFrequencyControl(),
+            new SysfsThermalControl(),
+            new ProcStatMetricsSource(),
+            schedulerConfig.Options,
+            CpuSchedulerOptions.DefaultPath,
+            _timeProvider,
+            _loggerFactory.CreateLogger<CpuSchedulerService>());
+
         var dispatcher = new ControlCommandDispatcher(
             _pmu,
             _userConfig,
             UserConfig.DefaultPath,
+            _scheduler,
             _loggerFactory.CreateLogger<ControlCommandDispatcher>());
 
         _control = new ControlServer(
@@ -107,6 +126,8 @@ public sealed class PcatDaemon : IAsyncDisposable
         var pump = new PmuLinkPump(_link, _port, _loggerFactory.CreateLogger<PmuLinkPump>());
         var pumpTask = pump.RunAsync(_stopping.Token);
 
+        await _scheduler.StartAsync(_stopping.Token);
+
         await RunTickLoopAsync(_stopping.Token);
 
         await _stopping.CancelAsync();
@@ -124,6 +145,8 @@ public sealed class PcatDaemon : IAsyncDisposable
             await _control.DisposeAsync();
         }
 
+        await StopSchedulerAsync();
+
         _pmu?.Dispose();
         _port?.Dispose();
         _stopping?.Dispose();
@@ -138,6 +161,7 @@ public sealed class PcatDaemon : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
                 _pmu?.Tick();
+                _scheduler?.SetOnBattery(_pmu?.GetStatus().OnBattery ?? false);
             }
         }
         catch (OperationCanceledException)
@@ -189,6 +213,9 @@ public sealed class PcatDaemon : IAsyncDisposable
 
     private async Task HandleSigTermAsync()
     {
+        // The scheduler owns sysfs state, so it is handed back before any PMU handshake starts.
+        await StopSchedulerAsync();
+
         if (_shutdownRequested || _host.FileExists(ShutdownFlagPath))
         {
             await RunShutdownSequenceAsync(_sendPmuRequest);
@@ -238,6 +265,16 @@ public sealed class PcatDaemon : IAsyncDisposable
         await WaitForAsync(() => _pmu?.IsRebootCompleted ?? false, "PMU reboot request timeout!");
 
         _stopping?.Cancel();
+    }
+
+    private async Task StopSchedulerAsync()
+    {
+        if (_scheduler is null)
+        {
+            return;
+        }
+
+        await _scheduler.StopAsync();
     }
 
     private async Task WaitForAsync(Func<bool> completed, string timeoutMessage)

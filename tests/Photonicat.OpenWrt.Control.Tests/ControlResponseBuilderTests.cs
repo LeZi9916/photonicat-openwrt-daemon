@@ -260,13 +260,21 @@ public sealed class ControlResponseBuilderTests
         public Fixture()
         {
             Pmu = new FakePmuManager();
+            Scheduler = new FakeCpuScheduler();
             UserConfig = UserConfig.FromKeyFile(KeyFile.Parse(string.Empty));
             UserConfigPath = Path.Combine(AppContext.BaseDirectory, $"pcat-user-{Guid.NewGuid():N}.conf");
-            var dispatcher = new ControlCommandDispatcher(Pmu, UserConfig, UserConfigPath, NullLogger<ControlCommandDispatcher>.Instance);
+            var dispatcher = new ControlCommandDispatcher(
+                Pmu,
+                UserConfig,
+                UserConfigPath,
+                Scheduler,
+                NullLogger<ControlCommandDispatcher>.Instance);
             Builder = new ControlResponseBuilder(dispatcher, NullLogger.Instance);
         }
 
         public FakePmuManager Pmu { get; }
+
+        public FakeCpuScheduler Scheduler { get; }
 
         public UserConfig UserConfig { get; }
 

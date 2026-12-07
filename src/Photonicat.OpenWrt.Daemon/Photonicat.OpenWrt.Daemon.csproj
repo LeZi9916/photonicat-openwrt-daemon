@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />
     <ProjectReference Include="..\Photonicat.OpenWrt.Control\Photonicat.OpenWrt.Control.csproj" />
+    <ProjectReference Include="..\Photonicat.OpenWrt.CpuScheduler\Photonicat.OpenWrt.CpuScheduler.csproj" />
     <ProjectReference Include="..\Photonicat.OpenWrt.Pmu\Photonicat.OpenWrt.Pmu.csproj" />
     <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Protocol\Photonicat.OpenWrt.Pmu.Protocol.csproj" />
     <ProjectReference Include="..\Photonicat.OpenWrt.Pmu.Transport\Photonicat.OpenWrt.Pmu.Transport.csproj" />

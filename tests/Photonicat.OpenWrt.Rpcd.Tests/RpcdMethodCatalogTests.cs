@@ -14,9 +14,13 @@ public sealed class RpcdMethodCatalogTests
     [Fact]
     public void Methods_CoverEveryControlCommand()
     {
-        Assert.Equal(7, RpcdMethodCatalog.Methods.Count);
+        Assert.Equal(13, RpcdMethodCatalog.Methods.Count);
         Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "pmu-status");
         Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "net-status-led-set");
+        Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "cpu-scheduler-status-get");
+        Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "cpu-scheduler-config-set");
+        Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "cpu-thermal-config-set");
+        Assert.Contains(RpcdMethodCatalog.Methods, method => method.Command == "cpu-scheduler-enable-set");
     }
 
     [Fact]
@@ -101,6 +105,72 @@ public sealed class RpcdMethodCatalogTests
 
         using var document = JsonDocument.Parse(request);
         Assert.Single(document.RootElement.EnumerateObject());
+    }
+
+    [Fact]
+    public void CreateSignatureJson_DescribesTheSchedulerMethods()
+    {
+        using var document = JsonDocument.Parse(RpcdMethodCatalog.CreateSignatureJson());
+        var root = document.RootElement;
+
+        Assert.Empty(root.GetProperty("cpu_scheduler_status_get").EnumerateObject());
+        Assert.Empty(root.GetProperty("cpu_scheduler_config_get").EnumerateObject());
+        Assert.Empty(root.GetProperty("cpu_thermal_config_get").EnumerateObject());
+        Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("cpu_scheduler_config_set").GetProperty("min_freq_khz").GetInt32());
+        Assert.Equal(BlobMessageTypes.Double, root.GetProperty("cpu_scheduler_config_set").GetProperty("ewma_alpha").GetInt32());
+        Assert.Equal(BlobMessageTypes.String, root.GetProperty("cpu_scheduler_config_set").GetProperty("voltage_table_microvolts").GetInt32());
+        Assert.Equal(BlobMessageTypes.String, root.GetProperty("cpu_thermal_config_set").GetProperty("thermal_curve").GetInt32());
+        Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("cpu_scheduler_enable_set").GetProperty("state").GetInt32());
+    }
+
+    [Fact]
+    public void TryBuildRequest_CpuSchedulerConfigSet_MapsTheArgumentNames()
+    {
+        using var arguments = JsonDocument.Parse(
+            """
+            {"min_freq_khz":600000,"max_freq_khz":1608000,"ewma_alpha":0.4,"voltage_table_microvolts":"408000000:900000"}
+            """);
+
+        Assert.True(RpcdMethodCatalog.TryBuildRequest("cpu_scheduler_config_set", arguments.RootElement, out var request));
+
+        using var document = JsonDocument.Parse(request);
+
+        Assert.Equal("cpu-scheduler-config-set", document.RootElement.GetProperty("command").GetString());
+        Assert.Equal(600000, document.RootElement.GetProperty("min-freq-khz").GetInt32());
+        Assert.Equal(1608000, document.RootElement.GetProperty("max-freq-khz").GetInt32());
+        Assert.Equal(0.4, document.RootElement.GetProperty("ewma-alpha").GetDouble());
+        Assert.Equal("408000000:900000", document.RootElement.GetProperty("voltage-table-microvolts").GetString());
+    }
+
+    [Fact]
+    public void TryBuildRequest_CpuThermalConfigSet_MapsTheCurveArguments()
+    {
+        using var arguments = JsonDocument.Parse(
+            """
+            {"thermal_curve":"60:1416000;70:816000","kernel_thermal":"Keep","thermal_hysteresis_celsius":5}
+            """);
+
+        Assert.True(RpcdMethodCatalog.TryBuildRequest("cpu_thermal_config_set", arguments.RootElement, out var request));
+
+        using var document = JsonDocument.Parse(request);
+
+        Assert.Equal("cpu-thermal-config-set", document.RootElement.GetProperty("command").GetString());
+        Assert.Equal("60:1416000;70:816000", document.RootElement.GetProperty("thermal-curve").GetString());
+        Assert.Equal("Keep", document.RootElement.GetProperty("kernel-thermal").GetString());
+        Assert.Equal(5, document.RootElement.GetProperty("thermal-hysteresis-celsius").GetInt32());
+    }
+
+    [Fact]
+    public void TryBuildRequest_CpuSchedulerEnableSet_MapsTheState()
+    {
+        using var arguments = JsonDocument.Parse("""{"state":1}""");
+
+        Assert.True(RpcdMethodCatalog.TryBuildRequest("cpu_scheduler_enable_set", arguments.RootElement, out var request));
+
+        using var document = JsonDocument.Parse(request);
+
+        Assert.Equal("cpu-scheduler-enable-set", document.RootElement.GetProperty("command").GetString());
+        Assert.Equal(1, document.RootElement.GetProperty("state").GetInt32());
     }
 
     [Fact]

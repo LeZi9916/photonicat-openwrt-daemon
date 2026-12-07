@@ -139,7 +139,12 @@ public sealed class ControlServerTests
         var userConfig = UserConfig.FromKeyFile(KeyFile.Parse(string.Empty));
         var path = Path.Combine(AppContext.BaseDirectory, $"pcat-user-{Guid.NewGuid():N}.conf");
 
-        return new ControlCommandDispatcher(pmu, userConfig, path, NullLogger<ControlCommandDispatcher>.Instance);
+        return new ControlCommandDispatcher(
+            pmu,
+            userConfig,
+            path,
+            new FakeCpuScheduler(),
+            NullLogger<ControlCommandDispatcher>.Instance);
     }
 
     private static string? CreateSocketPath()
