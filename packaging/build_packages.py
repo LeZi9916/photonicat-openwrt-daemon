@@ -3,8 +3,9 @@
 
 The script produces both package formats used by OpenWrt:
 
-* ``ipk`` for opkg, an ``ar`` archive with ``debian-binary``, ``control.tar.gz`` and
-  ``data.tar.gz``.
+* ``ipk`` for opkg, a gzip compressed tar archive with ``./debian-binary``,
+  ``./data.tar.gz`` and ``./control.tar.gz``. OpenWrt builds ipk files this way and the opkg on the
+  tested device rejects the classic ``ar`` layout with ``Malformed package file``.
 * ``apk`` for apk-tools, two concatenated gzip streams: the control segment with ``.PKGINFO``
   followed by the data segment.
 
@@ -38,7 +39,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-AR_MAGIC = b"!<arch>\n"
 APK_CONTROL_NAME = ".PKGINFO"
 ELF_MAGIC = b"\x7fELF"
 EM_AARCH64 = 183
@@ -238,12 +238,27 @@ def render_pkginfo(metadata: PackageMetadata, data_hash: str | None) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def tar_gzip(entries: Sequence[tuple[str, bytes, int]], build_date: int) -> bytes:
-    """Write a gzip compressed ustar archive with the supplied entries."""
+def tar_gzip(entries: Sequence[tuple[str, bytes, int]], build_date: int, directories: Sequence[str] = ()) -> bytes:
+    """Write a gzip compressed ustar archive with the supplied directories and file entries.
+
+    The directories are written first as directory members, so package managers create them
+    instead of treating them as empty files.
+    """
 
     tar_buffer = io.BytesIO()
 
     with tarfile.open(fileobj=tar_buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in directories:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = build_date
+            info.uid = 0
+            info.gid = 0
+            info.uname = "root"
+            info.gname = "root"
+            archive.addfile(info)
+
         for name, content, mode in entries:
             info = tarfile.TarInfo(name)
             info.size = len(content)
@@ -263,8 +278,8 @@ def tar_gzip(entries: Sequence[tuple[str, bytes, int]], build_date: int) -> byte
     return gzip_buffer.getvalue()
 
 
-def data_entries(payload: Sequence[PackageFile]) -> list[tuple[str, bytes, int]]:
-    """Return the data segment entries, parent directories first."""
+def payload_directories(payload: Sequence[PackageFile]) -> list[str]:
+    """Return the parent directories of the payload, parents first."""
 
     directories: list[str] = []
     seen: set[str] = set()
@@ -279,32 +294,28 @@ def data_entries(payload: Sequence[PackageFile]) -> list[tuple[str, bytes, int]]
                 seen.add(directory)
                 directories.append(directory)
 
-    entries: list[tuple[str, bytes, int]] = [(name, b"", 0o755) for name in directories]
-    entries += [(item.path, item.content, item.mode) for item in payload]
-
-    return entries
+    return directories
 
 
-def ar_member(name: str, content: bytes, build_date: int) -> bytes:
-    """Write one member of a GNU style ``ar`` archive."""
+def payload_files(payload: Sequence[PackageFile]) -> list[tuple[str, bytes, int]]:
+    """Return the payload files as ``(name, content, mode)`` tuples."""
 
-    header = (
-        f"{(name + '/'):<16}"
-        f"{build_date:<12}"
-        f"{0:<6}"
-        f"{0:<6}"
-        f"{0o100644:<8o}"
-        f"{len(content):<10}"
-        "`\n"
-    ).encode("ascii")
+    return [(item.path, item.content, item.mode) for item in payload]
 
-    padding = b"\n" if len(content) % 2 else b""
 
-    return header + content + padding
+def ipk_name(name: str) -> str:
+    """Return the ``./`` prefixed name used inside ipk segments."""
+
+    return name if name == "." else f"./{name}"
 
 
 def build_ipk(metadata: PackageMetadata, payload: Sequence[PackageFile], skeleton: dict[str, bytes]) -> bytes:
-    """Build an opkg package."""
+    """Build an opkg package.
+
+    The package is a gzip compressed tar archive that holds ``./debian-binary``, ``./data.tar.gz``
+    and ``./control.tar.gz``, which is the layout OpenWrt uses. The opkg on the tested device
+    rejects the classic ``ar`` layout with ``Malformed package file``.
+    """
 
     control_entries = [
         ("control", render_control(metadata), 0o644),
@@ -313,18 +324,31 @@ def build_ipk(metadata: PackageMetadata, payload: Sequence[PackageFile], skeleto
         ("prerm", skeleton["prerm"], 0o755),
     ]
 
-    archive = bytearray(AR_MAGIC)
-    archive += ar_member("debian-binary", b"2.0\n", metadata.build_date)
-    archive += ar_member("control.tar.gz", tar_gzip(control_entries, metadata.build_date), metadata.build_date)
-    archive += ar_member("data.tar.gz", tar_gzip(data_entries(payload), metadata.build_date), metadata.build_date)
+    data_segment = tar_gzip(
+        [(ipk_name(name), content, mode) for name, content, mode in payload_files(payload)],
+        metadata.build_date,
+        ["."] + [ipk_name(name) for name in payload_directories(payload)],
+    )
 
-    return bytes(archive)
+    control_segment = tar_gzip(
+        [(ipk_name(name), content, mode) for name, content, mode in control_entries],
+        metadata.build_date,
+        ["."],
+    )
+
+    entries = [
+        ("./debian-binary", b"2.0\n", 0o644),
+        ("./data.tar.gz", data_segment, 0o644),
+        ("./control.tar.gz", control_segment, 0o644),
+    ]
+
+    return tar_gzip(entries, metadata.build_date)
 
 
 def build_apk(metadata: PackageMetadata, payload: Sequence[PackageFile], skeleton: dict[str, bytes]) -> bytes:
     """Build an apk-tools package without invoking ``apk``."""
 
-    data_segment = tar_gzip(data_entries(payload), metadata.build_date)
+    data_segment = tar_gzip(payload_files(payload), metadata.build_date, payload_directories(payload))
     data_hash = hashlib.sha1(data_segment).hexdigest()
 
     control_entries = [
@@ -386,26 +410,6 @@ def build_apk_with_tool(metadata: PackageMetadata, payload: Sequence[PackageFile
         info_file.unlink(missing_ok=True)
 
 
-def read_ar_members(data: bytes) -> list[tuple[str, bytes]]:
-    """Parse a GNU style ``ar`` archive into its members."""
-
-    if not data.startswith(AR_MAGIC):
-        raise ValueError("not an ar archive")
-
-    offset = len(AR_MAGIC)
-    members: list[tuple[str, bytes]] = []
-
-    while offset + 60 <= len(data):
-        header = data[offset : offset + 60]
-        name = header[0:16].decode("ascii").strip().rstrip("/")
-        size = int(header[48:58].decode("ascii").strip())
-        start = offset + 60
-        members.append((name, data[start : start + size]))
-        offset = start + size + (size % 2)
-
-    return members
-
-
 def tar_names(segment: bytes) -> list[str]:
     """List the entry names of a gzip compressed tar archive."""
 
@@ -414,28 +418,51 @@ def tar_names(segment: bytes) -> list[str]:
 
 
 def read_tar_file(segment: bytes, name: str) -> bytes:
-    """Read one file from a gzip compressed tar archive."""
+    """Read one file from a gzip compressed tar archive.
+
+    Both ``name`` and ``./name`` are accepted, because ipk segments prefix their entries.
+    """
 
     with tarfile.open(fileobj=io.BytesIO(segment), mode="r:gz") as archive:
-        return archive.extractfile(name).read()  # type: ignore[union-attr]
+        for candidate in (name, f"./{name}"):
+            try:
+                member = archive.getmember(candidate)
+            except KeyError:
+                continue
+
+            handle = archive.extractfile(member)
+
+            if handle is not None:
+                return handle.read()
+
+    raise KeyError(f"{name} not found in the archive")
 
 
 def verify_ipk(path: Path) -> None:
     """Print the structure of an ipk package."""
 
-    members = read_ar_members(path.read_bytes())
-    print(f"ipk members: {[name for name, _ in members]}")
+    with tarfile.open(path, mode="r:gz") as archive:
+        names = archive.getnames()
+        print(f"ipk members: {names}")
 
-    for name, content in members:
-        if not name.endswith(".tar.gz"):
-            print(f"  {name}: {content.decode('utf-8', 'replace').strip()}")
-            continue
+        for name in names:
+            handle = archive.extractfile(name)
 
-        print(f"  {name}: {tar_names(content)}")
+            if handle is None:
+                continue
 
-        if name.startswith("control"):
-            print("  --- control ---")
-            print(read_tar_file(content, "control").decode("utf-8").rstrip())
+            content = handle.read()
+            base = name.rsplit("/", 1)[-1]
+
+            if not base.endswith(".tar.gz"):
+                print(f"  {base}: {content.decode('utf-8', 'replace').strip()}")
+                continue
+
+            print(f"  {base}: {tar_names(content)}")
+
+            if base.startswith("control"):
+                print("  --- control ---")
+                print(read_tar_file(content, "control").decode("utf-8").rstrip())
 
 
 def split_gzip_streams(data: bytes) -> list[bytes]:
