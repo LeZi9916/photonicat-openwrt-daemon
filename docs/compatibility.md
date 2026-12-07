@@ -49,6 +49,17 @@ This document lists every intentional deviation, its reason, its scope and how t
 
 ## Findings from the device test
 
+- The PMU cuts host power roughly two minutes after `HOST_REQUEST_SHUTDOWN` when the host does not
+  power down on its own. The daemon therefore has to finish the handshake and exit promptly; the
+  real shutdown path starts `poweroff` before the handshake, which is what the baseline does.
+- A scheduled power-on entry pushed with `schedule-power-event-set` is a working recovery
+  mechanism: the device powered itself back on at the programmed minute. Use it before any test
+  that can cut power.
+- `SIGTERM` without a preceding `SIGUSR1` starts the reboot handshake, and the PMU watchdog resets
+  the host after the daemon exits. Stopping the service therefore reboots the device, exactly like
+  the baseline.
+- The rpcd plugin also works while the baseline C daemon owns the control socket, so the control
+  protocol is compatible in both directions.
 - The init script on the tested device touches `/tmp/pcat-manager-shutdown.tmp` before stopping the
   daemon, while the baseline source and this daemon look for `/tmp/pcat-shutdown.tmp`. A system
   shutdown therefore does not start the PMU handshake unless the two names match. The daemon keeps
