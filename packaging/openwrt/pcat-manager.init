@@ -8,12 +8,15 @@ start() {
 	service_start /usr/bin/pcat-manager -D
 	# The watchdog puts the governor, the frequency limits, the cores and the thermal trips back
 	# when the daemon dies without cleaning up. It exits by itself after it restored the state.
+	# start-stop-daemon matches the executable path, which for a shell script is the interpreter,
+	# so a stale watchdog is removed by its command line before a new one is started.
+	pkill -f '^/bin/sh /usr/libexec/pcat-cpu-restore' 2>/dev/null
 	start-stop-daemon -S -b -x /usr/libexec/pcat-cpu-restore -- --watchdog 2>/dev/null
 }
 
 stop() {
 	# Stop the watchdog first, then restore whatever the daemon left behind.
-	start-stop-daemon -K -x /usr/libexec/pcat-cpu-restore 2>/dev/null
+	pkill -f '^/bin/sh /usr/libexec/pcat-cpu-restore' 2>/dev/null
 	/usr/libexec/pcat-cpu-restore 2>/dev/null
 	# Disable the PMU watchdog first: a bare SIGTERM starts the reboot handshake and
 	# the device resets about a minute later. service_signal matches the executable path;
