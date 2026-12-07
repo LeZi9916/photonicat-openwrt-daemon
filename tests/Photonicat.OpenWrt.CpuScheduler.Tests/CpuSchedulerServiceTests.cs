@@ -121,6 +121,42 @@ public sealed class CpuSchedulerServiceTests
     }
 
     [Fact]
+    public void Tick_SaturatedCoresWithQueuedProcesses_EscalatesBeyondTheMeasuredUtilization()
+    {
+        var fixture = new Fixture(new CpuSchedulerOptions { MinOnlineCores = 1, MaxOnlineCores = 4 });
+        fixture.Frequency.OnlineCpus.Remove(3);
+        fixture.Frequency.OnlineCpus.Remove(2);
+        fixture.Service.TryEnable(out _);
+
+        fixture.Metrics.Enqueue(100, 0, 4);
+        fixture.Metrics.Enqueue(100, 0, 4);
+
+        fixture.Service.Tick();
+        fixture.Service.Tick();
+
+        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
+        Assert.Equal(1992000, fixture.Frequency.SetSpeedWrites[^1]);
+    }
+
+    [Fact]
+    public void Tick_SaturatedCoresWithoutQueuedProcesses_KeepsTheMeasuredDemand()
+    {
+        var fixture = new Fixture(new CpuSchedulerOptions { MinOnlineCores = 1, MaxOnlineCores = 4 });
+        fixture.Frequency.OnlineCpus.Remove(3);
+        fixture.Frequency.OnlineCpus.Remove(2);
+        fixture.Service.TryEnable(out _);
+
+        fixture.Metrics.Enqueue(100, 0, 2);
+        fixture.Metrics.Enqueue(100, 0, 2);
+
+        fixture.Service.Tick();
+        fixture.Service.Tick();
+
+        Assert.Equal(3, fixture.Frequency.OnlineCpus.Count);
+        Assert.Equal(1416000, fixture.Frequency.SetSpeedWrites[^1]);
+    }
+
+    [Fact]
     public void Tick_LowLoad_DowngradesAfterTheHoldTime()
     {
         var fixture = new Fixture();

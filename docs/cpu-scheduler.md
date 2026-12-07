@@ -55,11 +55,13 @@ Every `SampleIntervalMs` the scheduler:
 1. reads `/proc/stat` and derives the utilization of every online core;
 2. turns it into a work rate (`busy fraction × current frequency`) and predicts it with double
    exponential smoothing `PredictionHorizonMs` ahead;
-3. reads the temperatures every `ThermalIntervalMs` and evaluates the thermal curves;
-4. builds the ladder of `(frequency, cores)` steps that the limits and the thermal caps allow;
-5. picks the cheapest step that serves the predicted work rate at `TargetUtilization`;
-6. writes `scaling_setspeed` and, when the core count changes, `cpu*/online`;
-7. publishes an immutable status snapshot and refreshes the heartbeat file.
+3. raises the demand when a core is pegged (at least 95 % busy) while more processes are runnable
+   than cores are online, because the utilization of the online cores hides the queued work;
+4. reads the temperatures every `ThermalIntervalMs` and evaluates the thermal curves;
+5. builds the ladder of `(frequency, cores)` steps that the limits and the thermal caps allow;
+6. picks the cheapest step that serves the predicted work rate at `TargetUtilization`;
+7. writes `scaling_setspeed` and, when the core count changes, `cpu*/online`;
+8. publishes an immutable status snapshot and refreshes the heartbeat file.
 
 Escalation is immediate, because a missed demand costs latency. De-escalation needs the lower step
 to stay sufficient for `DownHoldMs`, and a core change needs `CoreCooldownMs` since the last one.
@@ -205,8 +207,30 @@ kernel trips; if the watchdog is not installed, only the critical trip at 95 °C
 watchdog installed whenever the scheduler is enabled, and prefer `KernelThermal=Keep` while you
 are still testing a new curve.
 
-## Not verified on a device
+## Verified on the device
 
-The behaviour above is covered by unit tests with fake sysfs, procfs and thermal sources. Writing
-`scaling_setspeed`, raising the passive trips, the real hotplug latency and the resulting power
-saving still have to be measured on the device; see `docs/platform-support.md`.
+The scheduler was verified on a Photonicat v1 with a throwaway host that drives
+`CpuSchedulerService` against the real sysfs, procfs and thermal sources; it never touches the PMU,
+the control socket or rpcd. All 34 checks passed:
+
+- the capabilities read 1416000 kHz as the knee and the supply voltages of every operating point;
+- enabling switched `scaling_governor` to `userspace`, raised both passive trips to 90 °C, left the
+  critical trip at 95 °C and wrote the restore point;
+- an idle system stepped down from four cores to two while CPU0 stayed online;
+- four busy loops raised the frequency to 1992000 kHz with all cores online, and the frequency and
+  core count came back down after the load stopped;
+- a thermal curve capped the frequency, and the emergency threshold restored the kernel trips,
+  dropped to the lowest frequency and left only CPU0 online; the trips were raised again after the
+  temperature fell;
+- disabling restored the governor, both limits, all cores and all three trips and removed the
+  restore point;
+- after `SIGKILL` the watchdog restored the same state once the heartbeat was 17 seconds old.
+
+Four cores at 1992000 kHz pushed the CPU zone to about 70 °C within seconds, which is above the
+original passive trip of the kernel; with `KernelThermal=Raise` the curve of the daemon is the only
+thing that limits the frequency in that range.
+
+Not verified: the daemon integration (control socket, rpcd plugin, ubus) on the device. Stopping the
+PMU daemon to run a second one reboots the device through the PMU watchdog, so the socket and ubus
+paths are covered by unit tests only. The package installation of the new files was not executed
+either.

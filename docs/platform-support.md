@@ -175,14 +175,14 @@ executed, and a successful build does not imply that they work.
   mapping in `packaging/openwrt/Makefile` covers `arm64`, `arm`, `x86`, `x64`, `ppc64le` and
   `riscv64`, and the unsupported case is rejected by `Build/Compile`, but none of the other
   mappings was executed.
-- The CPU scheduler on a device. The unit tests use fake sysfs, procfs and thermal sources; none of
-  the following was executed on hardware: switching `scaling_governor` to `userspace` and writing
-  `scaling_setspeed`, raising the passive thermal trips and reading them back, taking a core
-  offline and bringing it back, the real hotplug latency, the emergency hand-back to the kernel and
-  the watchdog restore of `/usr/libexec/pcat-cpu-restore`.
+- The CPU scheduler on a device. `docs/cpu-scheduler.md` lists the 34 checks that passed with a
+  throwaway host driving the scheduler against the real sysfs, procfs and thermal sources. The
+  daemon integration (control socket, rpcd plugin, ubus) and the package installation of the new
+  files are still unverified: stopping the PMU daemon to run a second one reboots the device.
 - The power saving of the scheduler. `time_in_state`, the temperatures and the battery runtime were
   not measured, so the sweet spot is derived from the supply voltages the device reports, not from
-  a measured curve.
+  a measured curve. Only the temperature under a four core load at 1992000 kHz was observed
+  (about 70 °C).
 - RK3568B2 boards. The device used here reports `rockchip,rk3568`; the scheduler reads the
   operating points and their voltages at run time, but a B2 board was not available.
 

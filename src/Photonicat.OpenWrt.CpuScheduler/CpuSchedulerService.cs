@@ -25,6 +25,9 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     /// <summary>Default path of the file the watchdog watches.</summary>
     public const string DefaultHeartbeatPath = "/tmp/pcat-cpu-scheduler.heartbeat";
 
+    /// <summary>Utilization of a core above which it counts as saturated.</summary>
+    private const double SaturationThreshold = 0.95;
+
     private readonly ICpuFrequencyControl _frequency;
     private readonly IThermalControl _thermal;
     private readonly ICpuMetricsSource _metrics;
@@ -550,11 +553,11 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         var load = _load.Update(sample, online, currentFrequency);
         _tickCount++;
         _lastUtilization = load.CpuUtilization;
-        _measuredWorkRateKHz = load.WorkRateKHz;
+        _measuredWorkRateKHz = EffectiveWorkRate(load, online, currentFrequency);
 
         if (load.HasDelta && _predictor is not null)
         {
-            _predictor.Update(load.WorkRateKHz);
+            _predictor.Update(_measuredWorkRateKHz);
 
             var horizon = Math.Max(1, (int)Math.Round(options.PredictionHorizonMs / (double)Math.Max(1, options.SampleIntervalMs)));
             _predictedWorkRateKHz = _predictor.Predict(horizon);
@@ -678,6 +681,37 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         }
 
         return current;
+    }
+
+    private double EffectiveWorkRate(CpuLoadSnapshot load, IReadOnlyList<int> online, int currentFrequencyKHz)
+    {
+        var workRate = load.WorkRateKHz;
+
+        if (!load.HasDelta || online.Count == 0)
+        {
+            return workRate;
+        }
+
+        var saturated = false;
+
+        foreach (var utilization in load.CpuUtilization)
+        {
+            if (utilization >= SaturationThreshold)
+            {
+                saturated = true;
+                break;
+            }
+        }
+
+        if (!saturated || load.RunningProcesses <= online.Count)
+        {
+            return workRate;
+        }
+
+        // Cores that are pegged hide the work of the processes that wait for a core, so the
+        // demand is raised to the number of runnable processes the device could serve.
+        var queuedCores = Math.Min(load.RunningProcesses, Math.Max(1, _capabilities.PresentCpus.Count));
+        return Math.Max(workRate, (double)queuedCores * currentFrequencyKHz);
     }
 
     private IReadOnlyList<PolicyCandidate> BuildLadder(CpuSchedulerOptions options)
