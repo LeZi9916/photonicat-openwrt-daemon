@@ -55,7 +55,8 @@ watchdog disabled and therefore does not reboot the device.
 | Control socket | all seven commands answered over `/tmp/pcat-manager.sock` |
 | ubus | `ubus list pcat`, `ubus call pcat pmu_status`, `pmu_fw_version_get`, the two getters and all three setters answered; deferred actions ran after the response and `/etc/pcat-manager-userdata.conf` was written |
 | Shutdown handshake | a scheduled shutdown event raised the shutdown request, the stand-in `poweroff` was started, `SIGUSR1` and `SIGTERM` started the sequence and the PMU acknowledged `HOST_REQUEST_SHUTDOWN` within two seconds |
-| Power cut and recovery | the PMU cut host power about two minutes after the request because the host did not power down; the device came back at the programmed time through the scheduled power-on entry pushed with `schedule-power-event-set`, and the init script restored the baseline daemon |
+| Complete power-off | with the real `poweroff` the init system sent `SIGTERM`, the daemon ran the handshake (`PMU accepted the shutdown request`), the system powered down and the scheduled power-on entry brought the device back at the programmed minute |
+| Power cut and recovery | the PMU cut host power about two minutes after a request the host did not honour; the device came back at the programmed time through the scheduled power-on entry pushed with `schedule-power-event-set`, and the init script restored the baseline daemon |
 | Reboot handshake | `SIGTERM` without `SIGUSR1` started the sequence, the PMU acknowledged `WATCHDOG_TIMEOUT_SET`, the daemon exited and the PMU watchdog reset the host; the baseline daemon came back on its own |
 | Plugin against the baseline | the rpcd plugin answered `ubus call pcat pmu_status` while the baseline C daemon owned the control socket |
 
@@ -66,8 +67,6 @@ executed, and a successful build does not imply that they work.
 
 - NativeAOT publish and linking for `linux-arm64`, and the resulting binary size. The device test
   used a self-contained, trimmed build because NativeAOT cannot be cross-compiled from Windows.
-- A complete power-off through the init system. The handshake was verified with a stand-in
-  `poweroff`; the PMU then cut the power itself, so the real `poweroff` path was not exercised.
 - `PMU_REQUEST_FACTORY_RESET`, which runs `pcat-factory-reset.sh` and erases the PMU data flash.
 - The procd init script and the permanent installation paths.
 - Long running stability of the shutdown and reboot paths beyond the single runs above.

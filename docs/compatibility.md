@@ -50,8 +50,8 @@ This document lists every intentional deviation, its reason, its scope and how t
 ## Findings from the device test
 
 - The PMU cuts host power roughly two minutes after `HOST_REQUEST_SHUTDOWN` when the host does not
-  power down on its own. The daemon therefore has to finish the handshake and exit promptly; the
-  real shutdown path starts `poweroff` before the handshake, which is what the baseline does.
+  power down on its own. With the real `poweroff` the init system sends `SIGTERM`, the daemon
+  completes the handshake and the system powers down cleanly; both variants were observed.
 - A scheduled power-on entry pushed with `schedule-power-event-set` is a working recovery
   mechanism: the device powered itself back on at the programmed minute. Use it before any test
   that can cut power.
