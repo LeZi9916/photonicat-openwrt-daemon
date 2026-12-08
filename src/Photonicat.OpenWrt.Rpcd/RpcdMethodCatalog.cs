@@ -106,6 +106,8 @@ public static class RpcdMethodCatalog
                 new RpcdArgument("target_utilization", "target-utilization", BlobMessageTypes.Int32),
                 new RpcdArgument("idle_utilization", "idle-utilization", BlobMessageTypes.Int32),
                 new RpcdArgument("down_hold_ms", "down-hold-ms", BlobMessageTypes.Int32),
+                new RpcdArgument("core_up_hold_ms", "core-up-hold-ms", BlobMessageTypes.Int32),
+                new RpcdArgument("core_down_hold_ms", "core-down-hold-ms", BlobMessageTypes.Int32),
                 new RpcdArgument("core_cooldown_ms", "core-cooldown-ms", BlobMessageTypes.Int32),
                 new RpcdArgument("prediction_horizon_ms", "prediction-horizon-ms", BlobMessageTypes.Int32),
                 new RpcdArgument("ewma_alpha", "ewma-alpha", BlobMessageTypes.Double),

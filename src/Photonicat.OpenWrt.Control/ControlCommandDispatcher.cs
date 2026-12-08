@@ -500,6 +500,16 @@ public sealed class ControlCommandDispatcher : IControlCommandDispatcher
             candidate = candidate with { DownHoldMs = downHold };
         }
 
+        if (TryReadInt32(request, "core-up-hold-ms", out var coreUpHold))
+        {
+            candidate = candidate with { CoreUpHoldMs = coreUpHold };
+        }
+
+        if (TryReadInt32(request, "core-down-hold-ms", out var coreDownHold))
+        {
+            candidate = candidate with { CoreDownHoldMs = coreDownHold };
+        }
+
         if (TryReadInt32(request, "core-cooldown-ms", out var coreCooldown))
         {
             candidate = candidate with { CoreCooldownMs = coreCooldown };
@@ -654,6 +664,8 @@ public sealed class ControlCommandDispatcher : IControlCommandDispatcher
         writer.WriteNumber("target-utilization", options.TargetUtilization);
         writer.WriteNumber("idle-utilization", options.IdleUtilization);
         writer.WriteNumber("down-hold-ms", options.DownHoldMs);
+        writer.WriteNumber("core-up-hold-ms", options.CoreUpHoldMs);
+        writer.WriteNumber("core-down-hold-ms", options.CoreDownHoldMs);
         writer.WriteNumber("core-cooldown-ms", options.CoreCooldownMs);
         writer.WriteNumber("prediction-horizon-ms", options.PredictionHorizonMs);
         writer.WriteNumber("ewma-alpha", options.EwmaAlpha);

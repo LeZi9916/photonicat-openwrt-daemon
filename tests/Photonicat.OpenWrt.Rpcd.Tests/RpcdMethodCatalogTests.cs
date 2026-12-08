@@ -116,9 +116,12 @@ public sealed class RpcdMethodCatalogTests
         Assert.Empty(root.GetProperty("cpu_scheduler_status_get").EnumerateObject());
         Assert.Empty(root.GetProperty("cpu_scheduler_config_get").EnumerateObject());
         Assert.Empty(root.GetProperty("cpu_thermal_config_get").EnumerateObject());
-        Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("cpu_scheduler_config_set").GetProperty("min_freq_khz").GetInt32());
-        Assert.Equal(BlobMessageTypes.Double, root.GetProperty("cpu_scheduler_config_set").GetProperty("ewma_alpha").GetInt32());
-        Assert.Equal(BlobMessageTypes.String, root.GetProperty("cpu_scheduler_config_set").GetProperty("voltage_table_microvolts").GetInt32());
+        var schedulerConfigSet = root.GetProperty("cpu_scheduler_config_set");
+        Assert.Equal(BlobMessageTypes.Int32, schedulerConfigSet.GetProperty("min_freq_khz").GetInt32());
+        Assert.Equal(BlobMessageTypes.Int32, schedulerConfigSet.GetProperty("core_up_hold_ms").GetInt32());
+        Assert.Equal(BlobMessageTypes.Int32, schedulerConfigSet.GetProperty("core_down_hold_ms").GetInt32());
+        Assert.Equal(BlobMessageTypes.Double, schedulerConfigSet.GetProperty("ewma_alpha").GetInt32());
+        Assert.Equal(BlobMessageTypes.String, schedulerConfigSet.GetProperty("voltage_table_microvolts").GetInt32());
         Assert.Equal(BlobMessageTypes.String, root.GetProperty("cpu_thermal_config_set").GetProperty("thermal_curve").GetInt32());
         Assert.Equal(BlobMessageTypes.Int32, root.GetProperty("cpu_scheduler_enable_set").GetProperty("state").GetInt32());
     }
@@ -128,7 +131,10 @@ public sealed class RpcdMethodCatalogTests
     {
         using var arguments = JsonDocument.Parse(
             """
-            {"min_freq_khz":600000,"max_freq_khz":1608000,"ewma_alpha":0.4,"voltage_table_microvolts":"408000000:900000"}
+            {
+              "min_freq_khz":600000,"max_freq_khz":1608000,"core_up_hold_ms":0,"core_down_hold_ms":60000,
+              "ewma_alpha":0.4,"voltage_table_microvolts":"408000000:900000"
+            }
             """);
 
         Assert.True(RpcdMethodCatalog.TryBuildRequest("cpu_scheduler_config_set", arguments.RootElement, out var request));
@@ -138,6 +144,8 @@ public sealed class RpcdMethodCatalogTests
         Assert.Equal("cpu-scheduler-config-set", document.RootElement.GetProperty("command").GetString());
         Assert.Equal(600000, document.RootElement.GetProperty("min-freq-khz").GetInt32());
         Assert.Equal(1608000, document.RootElement.GetProperty("max-freq-khz").GetInt32());
+        Assert.Equal(0, document.RootElement.GetProperty("core-up-hold-ms").GetInt32());
+        Assert.Equal(60000, document.RootElement.GetProperty("core-down-hold-ms").GetInt32());
         Assert.Equal(0.4, document.RootElement.GetProperty("ewma-alpha").GetDouble());
         Assert.Equal("408000000:900000", document.RootElement.GetProperty("voltage-table-microvolts").GetString());
     }

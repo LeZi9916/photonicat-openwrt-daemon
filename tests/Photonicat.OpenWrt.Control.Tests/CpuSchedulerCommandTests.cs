@@ -67,7 +67,13 @@ public sealed class CpuSchedulerCommandTests
     public void ConfigGet_WritesTheOptionsAndTheCapabilities()
     {
         var fixture = new Fixture();
-        fixture.Scheduler.Options = new CpuSchedulerOptions { MinFrequencyKHz = 600000, MaxFrequencyKHz = 1608000 };
+        fixture.Scheduler.Options = new CpuSchedulerOptions
+        {
+            MinFrequencyKHz = 600000,
+            MaxFrequencyKHz = 1608000,
+            CoreUpHoldMs = 750,
+            CoreDownHoldMs = 21000,
+        };
         fixture.Scheduler.Capabilities = new CpuCapabilities(
             [408000, 1416000, 1992000],
             ["schedutil", "userspace"],
@@ -85,6 +91,8 @@ public sealed class CpuSchedulerCommandTests
 
         Assert.Equal(600000, response.GetProperty("min-freq-khz").GetInt32());
         Assert.Equal(1608000, response.GetProperty("max-freq-khz").GetInt32());
+        Assert.Equal(750, response.GetProperty("core-up-hold-ms").GetInt32());
+        Assert.Equal(21000, response.GetProperty("core-down-hold-ms").GetInt32());
         Assert.Equal(3, response.GetProperty("available-frequencies-khz").GetArrayLength());
         Assert.Equal(2, response.GetProperty("available-governors").GetArrayLength());
         Assert.Equal(149000, response.GetProperty("transition-latency-ns").GetInt32());
@@ -103,7 +111,10 @@ public sealed class CpuSchedulerCommandTests
 
         var response = fixture.Build(
             """
-            {"command":"cpu-scheduler-config-set","min-freq-khz":600000,"target-utilization":80,"ewma-alpha":0.4,"skip-inefficient-frequencies":0}
+            {
+                "command":"cpu-scheduler-config-set","min-freq-khz":600000,"target-utilization":80,"ewma-alpha":0.4,
+                "skip-inefficient-frequencies":0,"core-up-hold-ms":0,"core-down-hold-ms":60000
+            }
             """);
 
         Assert.Equal(1, response.GetProperty("ok").GetInt32());
@@ -116,6 +127,30 @@ public sealed class CpuSchedulerCommandTests
         Assert.Equal(80, applied.TargetUtilization);
         Assert.Equal(0.4, applied.EwmaAlpha);
         Assert.False(applied.SkipInefficientFrequencies);
+        Assert.Equal(0, applied.CoreUpHoldMs);
+        Assert.Equal(60000, applied.CoreDownHoldMs);
+        Assert.Equal(2000, applied.DownHoldMs);
+        Assert.Equal(3000, applied.CoreCooldownMs);
+    }
+
+    /// <summary>Verifies that an absent or malformed hold field keeps the current setting.</summary>
+    [Fact]
+    public void ConfigSet_MissingOrInvalidHoldTimes_KeepsCurrentValues()
+    {
+        var fixture = new Fixture();
+        fixture.Scheduler.Options = new CpuSchedulerOptions
+        {
+            CoreUpHoldMs = 750,
+            CoreDownHoldMs = 21000,
+        };
+
+        var response = fixture.Build("""{"command":"cpu-scheduler-config-set","core-up-hold-ms":"0","target-utilization":80}""");
+
+        Assert.Equal(1, response.GetProperty("ok").GetInt32());
+        var applied = Assert.Single(fixture.Scheduler.AppliedOptions);
+        Assert.Equal(750, applied.CoreUpHoldMs);
+        Assert.Equal(21000, applied.CoreDownHoldMs);
+        Assert.Equal(80, applied.TargetUtilization);
     }
 
     [Fact]
