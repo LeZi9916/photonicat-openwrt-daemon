@@ -50,30 +50,37 @@ change; `VoltageTableMicrovolts` overrides it and `docs/platform-support.md` lis
 
 ## Control loop
 
-Every `SampleIntervalMs` the scheduler:
+Every `SampleIntervalMs` the scheduler checks the active governor and restore point, reads the online
+CPU mask and derives the workload from `/proc/stat`. The sum of each online CPU's busy fraction
+multiplied by the observed frequency gives the measured work rate. Double exponential smoothing
+projects demand `PredictionHorizonMs` ahead. If any core is at least 95% busy and more tasks are
+runnable than cores are online, the scheduler also accounts for the queued work. It evaluates
+thermal limits every `ThermalIntervalMs`.
 
-1. reads `/proc/stat` and derives the utilization of every online core;
-2. turns it into a work rate (`busy fraction × current frequency`) and predicts it with double
-   exponential smoothing `PredictionHorizonMs` ahead;
-3. raises the demand when a core is pegged (at least 95 % busy) while more processes are runnable
-   than cores are online, because the utilization of the online cores hides the queued work;
-4. reads the temperatures every `ThermalIntervalMs` and evaluates the thermal curves;
-5. builds the ladder of `(frequency, cores)` steps that the limits and the thermal caps allow;
-6. picks the cheapest step that serves the predicted work rate at `TargetUtilization`;
-7. writes `scaling_setspeed` and, when the core count changes, `cpu*/online`;
-8. publishes an immutable status snapshot and refreshes the heartbeat file.
+Frequency decisions use the allowed operating points at the current online core count. Raising the
+frequency can respond to a single load sample. Lowering it requires a sufficient lower frequency
+for `DownHoldMs`. Effective frequency and core-count bounds are applied independently, so frequency
+drift alone can never bypass the core hold or cooldown.
 
-Escalation is immediate, because a missed demand costs latency. De-escalation needs the lower step
-to stay sufficient for `DownHoldMs`, and a core change needs `CoreCooldownMs` since the last one.
-Cores are taken offline from the highest index down and brought online from the lowest index up;
-CPU0 stays online unless `AllowCpu0Offline=1`.
+- **Online.** When the measured work rate exceeds the current core count's capacity at the
+  highest allowed frequency, or a core is saturated with work queued, wait for `CoreUpHoldMs` of
+  continuous evidence. Then choose the cheapest eligible step that adds cores and serves demand
+  from the efficiency ladder.
+- **Offline.** Remove one core after `CoreDownHoldMs` of continuous demand below
+  `0.8 × TargetUtilization` of the remaining cores' capacity at the efficiency knee. Both the
+  measured and predicted work rates must fit. If the current frequency is insufficient at the
+  lower core count, first raise it and wait until that frequency is observed.
+- **Cooldown.** `CoreCooldownMs` starts on a confirmed online-mask change. Topology changes reset
+  the load baseline and predictor. Unusable observations reset pending windows. Normal core
+  changes share the same cooldown. Explicit core-count bounds and the thermal core ceiling apply
+  immediately, including when load counters are unavailable.
 
-The ladder is ordered by cost:
+Cores come online from the lowest index up and go offline from the highest index down. CPU0 stays
+online unless `AllowCpu0Offline=1`. The scheduler publishes an immutable status snapshot every
+iteration and refreshes the heartbeat about once per second.
 
-1. `MinFreqKHz` with `MinOnlineCores`;
-2. every allowed frequency up to the knee with `MinOnlineCores`;
-3. the knee with more cores, up to `MaxOnlineCores`;
-4. every allowed frequency above the knee with `MaxOnlineCores`.
+See the [field observations and acceptance plan](cpu-hotplug-optimization.md) for the measured
+baseline and the remaining device checks.
 
 ## Thermal management
 
@@ -105,8 +112,10 @@ is rejected.
 | `SampleIntervalMs` | `100` | control loop interval, 50 to 1000 |
 | `TargetUtilization` | `75` | utilization the scheduler aims for, in percent |
 | `IdleUtilization` | `10` | below this the lowest step is enough |
-| `DownHoldMs` | `2000` | time a lower step must stay sufficient |
-| `CoreCooldownMs` | `3000` | minimum time between two core changes |
+| `DownHoldMs` | `2000` | time a lower frequency must stay sufficient |
+| `CoreUpHoldMs` | `500` | time measured demand must require more cores before a normal core-up |
+| `CoreDownHoldMs` | `15000` | time the remaining cores must have enough spare capacity before a normal core-down |
+| `CoreCooldownMs` | `3000` | minimum time since the last confirmed online-mask change before a normal core change |
 | `PredictionHorizonMs` | `200` | how far ahead the predictor looks |
 | `EwmaAlpha` | `0.5` | smoothing factor of the level |
 | `TrendBeta` | `0.2` | smoothing factor of the trend |
@@ -189,16 +198,26 @@ the new methods to LuCI, add the read methods to its `read.ubus.pcat` list and t
 
 ## Restore and failsafe
 
-The scheduler snapshots the governor, the frequency limits, the online cores and the passive trips
-before it changes anything and writes them to `/tmp/pcat-cpu-scheduler-state.json`. It restores
-them when it is disabled, when the daemon stops and when the daemon starts again after a crash.
+The scheduler saves the governor, frequency limits, online cores and writable noncritical trips
+before takeover, and publishes the first heartbeat before the restore point appears. Both files
+are replaced atomically. It confirms the `userspace` governor and initial frequency write before
+raising kernel thermal thresholds. It restores the saved state on disable or startup after a crash.
 
-`/usr/libexec/pcat-cpu-restore` does the same from the outside:
+The scheduler stops normal control and reports `control-lost` if the governor changes, the restore
+point disappears, the heartbeat cannot be refreshed for five seconds, or three consecutive speed
+writes fail. It preserves a governor already selected outside the daemon. Failed recovery leaves
+its restore point available for retry. Missing
+temperature readings pause load-based decisions, retain previously measured thermal limits and
+return thermal throttling to the kernel while readings recover.
 
-- the init script starts it in `--watchdog` mode, which restores the state when the heartbeat file
-  `/tmp/pcat-cpu-scheduler.heartbeat` is missing or older than 15 seconds;
-- `stop()` kills the watchdog and runs the script once before it stops the daemon;
-- running it by hand restores the state of a daemon that was killed with `SIGKILL`.
+`/usr/libexec/pcat-cpu-restore` participates in recovery:
+
+- The init script starts `--watchdog` mode. A stale heartbeat is subject to the 15-second timeout.
+  A missing or invalid heartbeat is given the same timeout from first observation of the restore
+  point. The watcher rechecks the input files before applying settings and before cleanup.
+- The init script stops the watchdog and gives the daemon the first opportunity to restore its
+  state. It runs manual recovery after confirming the daemon has stopped.
+- Running the script by hand also restores the state after an unclean shutdown.
 
 ## Risks
 
@@ -238,3 +257,8 @@ The daemon integration was verified afterwards on the running daemon: `cpu_sched
 answers, `cpu_scheduler_enable_set` with `{"state":1}` switched the governor to `userspace`, raised
 both passive trips and wrote the restore point, `cpu_scheduler_status_get` reported the sweet spot
 of 1416000 kHz, and disabling restored the governor, the limits, the cores and all three trips.
+
+On 2026-12-08, the packaged device was observed using `schedutil` with recent `scaling_setspeed`
+errors, frequent online-mask changes and a mismatch between reported and actual passive trips.
+See the [field observations and verification plan](cpu-hotplug-optimization.md) for the sampling
+counts and the conditions for a healthy `userspace` comparison.

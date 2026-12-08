@@ -72,6 +72,16 @@ This document lists every intentional deviation, its reason, its scope and how t
 - Stopping the baseline daemon needs `SIGUSR1` first; otherwise the PMU watchdog resets the host
   within about five seconds.
 
+## CPU core hotplug optimization
+
+The optional CPU scheduler now uses separate confirmation windows for frequency and core count.
+Older configurations use the 500 ms core-up and 15 s core-down defaults. Existing commands and
+status fields remain available. `target-freq-khz` shows the current request, including a request
+whose write failed. A governor change or persistent control write failures can disable scheduling
+at runtime. Thermal and configured limits still apply promptly. See the [field observations and
+verification plan](cpu-hotplug-optimization.md) for the planned comparison under healthy `userspace`
+control.
+
 ## Reproducing the differences
 
 - Unit tests pin the changed and the kept behaviour; `dotnet test --solution Photonicat.OpenWrt.sln`
