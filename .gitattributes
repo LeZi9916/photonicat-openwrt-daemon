@@ -19,3 +19,8 @@ AGENTS.md text eol=crlf
 *.init text eol=lf
 *.conf text eol=lf
 *.sample text eol=lf
+
+# The package manager scripts are executed on the target, so they must never carry CRLF.
+packaging/openwrt/postinst text eol=lf
+packaging/openwrt/prerm text eol=lf
+packaging/openwrt/conffiles text eol=lf

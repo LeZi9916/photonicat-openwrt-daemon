@@ -29,6 +29,12 @@ them to the paths above, install `packaging/openwrt/pcat-manager.init` and start
 The rpcd plugin registers the ubus object `pcat` as soon as the file exists in
 `/usr/libexec/rpcd`; restart rpcd if the object does not appear.
 
+An upgrade with `opkg install` keeps `/etc/pcat-manager.conf` and `/etc/pcat-manager-cpu.conf`
+because both are conffiles. When the shipped file changed, opkg writes the new default next to it
+as `<name>-opkg`; merge any new keys into the live file and delete that copy. Since 0.2.0 the CPU
+configuration has `CoreUpHoldMs` and `CoreDownHoldMs`, which default to 500 ms and 15000 ms when
+absent.
+
 ## Signals
 
 | Signal | Effect |

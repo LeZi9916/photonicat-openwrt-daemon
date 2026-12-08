@@ -262,3 +262,14 @@ On 2026-12-08, the packaged device was observed using `schedutil` with recent `s
 errors, frequent online-mask changes and a mismatch between reported and actual passive trips.
 See the [field observations and verification plan](cpu-hotplug-optimization.md) for the sampling
 counts and the conditions for a healthy `userspace` comparison.
+
+## Verified with the 0.2.0 package
+
+Package 0.2.0 shipped this policy to the device. After the upgrade the daemon holds `userspace`,
+`scaling_setspeed` is writable and the status carries no error:
+
+- 151 s of idle sampling at 100 ms showed no online-mask change, against 36 changes in 93 s of the
+  0.1.0 baseline;
+- four busy loops for four seconds raised the mask from two to four cores in one decision and then
+  let it fall one core at a time, about 15 s apart, which is the core-down hold plus the cooldown;
+- the frequency followed the load in the same run and returned to 408 MHz after it stopped.

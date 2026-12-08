@@ -103,6 +103,27 @@ The OpenWrt ipk control file has no `Replaces` field, so only `Conflicts: pcat-m
 declared. The package built by `packaging/build_packages.py` declares both, because it is installed
 by hand over the baseline package.
 
+## Verified with the 0.2.0 package on the device
+
+The 0.2.0 package carries the separated frequency and core policy. It was cross built with the same
+OpenWrt SDK and cross toolchain, packaged by `packaging/build_packages.py`, and installed over
+`0.1.0-r1` on the device:
+
+| Check | Result |
+|---|---|
+| Package | `photonicat-manager_0.2.0_aarch64_generic.ipk`, sha256 `89c1439e…509fdb`, `Version: 0.2.0` |
+| Binaries | ELF 64-bit LSB pie executable, ARM aarch64, interpreter `/lib/ld-musl-aarch64.so.1` |
+| Upgrade | `opkg install` upgraded the package in place and kept `/etc/pcat-manager.conf`; the CPU configuration was preserved and given the new hold keys |
+| Service | the init script enabled and started the daemon, and the `--watchdog` restore script was started with it |
+| PMU link | `pmu_status` reports the battery voltage and `pmu_fw_version_get` answers `RA2E1240103000` |
+| CPU scheduler | `cpu_scheduler_config_get` reports `core-up-hold-ms=500`, `core-down-hold-ms=15000` and `core-cooldown-ms=3000`; the daemon holds `userspace` and reports no error |
+| Idle behaviour | 151 s of sampling at 100 ms: one governor sample per read, `userspace` every time, no online-mask change, 15 status reads without an error |
+| Burst behaviour | four busy loops for four seconds: the mask went from two to four cores in one decision, then fell back one core about 15 s apart, so the escalation is immediate and the de-escalation keeps its hold and cooldown |
+
+The package maintainer scripts must keep LF line endings: a CRLF copy made opkg treat the conffile
+names as paths with a trailing carriage return and made the postinst unrunnable. `.gitattributes`
+now pins `packaging/openwrt/postinst`, `prerm` and `conffiles` to LF.
+
 ## Verified in this repository
 
 | Check | Command | Result |

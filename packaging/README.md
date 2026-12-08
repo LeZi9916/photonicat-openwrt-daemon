@@ -67,7 +67,7 @@ writing them as empty files makes opkg fail with `wfopen: /usr: Is a directory`.
 python3 packaging/build_packages.py \
     --daemon artifacts/aot/daemon/pcat-manager \
     --rpcd artifacts/aot/rpcd/pcat \
-    --version 0.1.0 \
+    --version 0.2.0 \
     --arch aarch64_generic \
     --out dist \
     --verify
@@ -100,7 +100,7 @@ writer emits the two gzip segments itself.
 
 ## Metadata
 
-The default package name is `photonicat-manager` and the default version is `0.1.0`. The package
+The default package name is `photonicat-manager` and the default version is `0.2.0`. The package
 declares `Replaces: pcat-manager-v1` and `Conflicts: pcat-manager-v1`, because it installs the same
 paths as the package currently on the device. Use `--no-replace` when the old package has already
 been removed.
@@ -136,7 +136,7 @@ The init script deviates from the one shipped with the baseline package in three
 The structure can also be checked with independent tools:
 
 ```sh
-ar t dist/photonicat-manager_0.1.0_aarch64_generic.ipk
+ar t dist/photonicat-manager_0.2.0_aarch64_generic.ipk
 tar -tzf control.tar.gz
 tar -tzf data.tar.gz
 ```
@@ -152,10 +152,10 @@ tar -tzf data.tar.gz
 | `rollback.sh` | reinstall `pcat-manager-v1` from a backup directory and restore the configuration |
 
 ```sh
-scp dist/photonicat-manager_0.1.0_aarch64_generic.ipk photonicat-openwrt:/tmp/
+scp dist/photonicat-manager_0.2.0_aarch64_generic.ipk photonicat-openwrt:/tmp/
 scp artifacts/aot/daemon/pcat-manager artifacts/aot/rpcd/pcat photonicat-openwrt:/tmp/pcat-aot-src/
 scp packaging/openwrt/deploy.sh packaging/openwrt/verify.sh packaging/openwrt/rollback.sh photonicat-openwrt:/root/pcat-deploy/
-ssh photonicat-openwrt 'sh /root/pcat-deploy/deploy.sh /tmp/photonicat-manager_0.1.0_aarch64_generic.ipk /tmp/pcat-aot-src/pcat-manager /tmp/pcat-aot-src/pcat'
+ssh photonicat-openwrt 'sh /root/pcat-deploy/deploy.sh /tmp/photonicat-manager_0.2.0_aarch64_generic.ipk /tmp/pcat-aot-src/pcat-manager /tmp/pcat-aot-src/pcat'
 ```
 
 The smoke test runs the new daemon and plugin from `/tmp` while the baseline package is still
@@ -164,7 +164,7 @@ below `/root/pcat-rollback/<timestamp>`; `deploy.sh` prints the matching rollbac
 `rollback.sh` without an argument uses the newest backup.
 
 For apk, the package is unsigned, so the target needs
-`apk add --allow-untrusted photonicat-manager-0.1.0.apk`.
+`apk add --allow-untrusted photonicat-manager-0.2.0.apk`.
 
 ## Limitations
 
@@ -174,4 +174,4 @@ For apk, the package is unsigned, so the target needs
   test system before relying on it.
 - The `arch` value follows OpenWrt naming (`aarch64_generic`); adjust it with `--arch` when the
   target feed uses a different name.
-- A revision suffix can be added through the version, for example `--version 0.1.0-r1`.
+- A revision suffix can be added through the version, for example `--version 0.2.0-r1`.
