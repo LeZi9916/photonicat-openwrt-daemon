@@ -55,13 +55,17 @@ public sealed class CpuLoadCalculator
 
         foreach (var cpu in onlineCpus)
         {
-            var current = FindCounters(sample, cpu);
             var value = 0.0;
+            var current = FindCounters(sample, cpu);
 
-            if (hasDelta && _previous.TryGetValue(cpu, out var previous))
+            if (current is not { } counters || !_previous.TryGetValue(cpu, out var previous))
             {
-                var busy = current.Busy - previous.Busy;
-                var total = current.Total - previous.Total;
+                hasDelta = false;
+            }
+            else
+            {
+                var busy = counters.Busy - previous.Busy;
+                var total = counters.Total - previous.Total;
 
                 if (busy < 0 || total <= 0)
                 {
@@ -92,7 +96,8 @@ public sealed class CpuLoadCalculator
         return new CpuLoadSnapshot(utilization, workRate, sample.RunningProcesses, true);
     }
 
-    private static CpuTimeCounters FindCounters(CpuMetricsSample sample, int cpu)
+    /// <summary>Finds counters for one CPU, returning no value when its row is absent.</summary>
+    private static CpuTimeCounters? FindCounters(CpuMetricsSample sample, int cpu)
     {
         foreach (var counters in sample.Cpus)
         {
@@ -102,6 +107,6 @@ public sealed class CpuLoadCalculator
             }
         }
 
-        return new CpuTimeCounters(cpu, 0, 0, 0, 0, 0, 0, 0, 0);
+        return null;
     }
 }

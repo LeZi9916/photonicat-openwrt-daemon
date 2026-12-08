@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -39,7 +40,16 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     private readonly object _sync = new();
     private readonly CpuLoadCalculator _load = new();
     private readonly CpuPolicyEngine _engine = new();
-    private readonly HashSet<int> _failedCpus = [];
+    private static readonly TimeSpan s_writeRetryInterval = TimeSpan.FromSeconds(1);
+    private const int MaxFrequencyWriteFailures = 3;
+
+    private readonly Dictionary<(int Cpu, bool Online), TimeSpan> _coreWriteRetries = [];
+    private IReadOnlyList<int> _observedCpus = [];
+    private TimeSpan? _lastLoadSample;
+    private TimeSpan _nextHeartbeat;
+    private TimeSpan _lastHeartbeat;
+    private TimeSpan _nextFrequencyWrite;
+    private int _frequencyWriteFailures;
     private readonly long _startTimestamp;
 
     private CpuSchedulerOptions _options;
@@ -59,9 +69,10 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     private bool _onBattery;
     private bool _kernelThermalRaised;
     private bool _kernelThermalRestoredByEmergency;
+    private bool _temperatureAvailable;
     private long _tickCount;
     private TimeSpan _lastThermalRead;
-    private int _appliedFrequencyKHz;
+    private int _targetFrequencyKHz;
     private int _targetOnlineCores;
     private int _temperatureCelsius;
     private double _measuredWorkRateKHz;
@@ -176,7 +187,10 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     {
         lock (_sync)
         {
-            RestoreAfterUncleanShutdown();
+            if (!_enabled && !_options.Enabled)
+            {
+                RestoreAfterUncleanShutdown();
+            }
 
             if (_options.Enabled && !TryEnable(out var error))
             {
@@ -247,6 +261,13 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
                 return true;
             }
 
+            if (!RestoreAfterUncleanShutdown())
+            {
+                error = "the previous CPU scheduler state could not be restored";
+                _lastError = error;
+                return false;
+            }
+
             _capabilities = ReadCapabilities();
 
             if (!_capabilities.CanTakeOver(out var takeoverError))
@@ -277,58 +298,85 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
 
             var restorePoint = CaptureRestorePoint();
 
+            if (string.IsNullOrEmpty(restorePoint.Governor) || restorePoint.OnlineCpus.Count == 0 ||
+                restorePoint.MinimumFrequencyKHz <= 0 || restorePoint.MaximumFrequencyKHz <= 0)
+            {
+                error = "the current CPU state could not be captured";
+                _lastError = error;
+                return false;
+            }
+
+            if (!WriteHeartbeat())
+            {
+                error = "the initial CPU scheduler heartbeat could not be written";
+                _lastError = error;
+                return false;
+            }
+
             if (!CpuSchedulerStateFile.TryWrite(_statePath, restorePoint, out var stateError))
             {
-                _logger.LogWarning(
-                    "Failed to write the scheduler state file {Path}: {Message}",
-                    _statePath,
-                    stateError);
+                TryDeleteHeartbeat();
+                error = $"the CPU scheduler restore point could not be written: {stateError}";
+                _lastError = error;
+                return false;
             }
 
             _restorePoint = restorePoint;
 
-            if (!_frequency.TryWriteGovernor("userspace"))
+            if (!_frequency.TryWriteGovernor("userspace") || !OwnsGovernor())
             {
                 error = "the userspace governor could not be selected";
-                _lastError = error;
-                Restore(restorePoint);
-                _restorePoint = null;
-                CpuSchedulerStateFile.TryDelete(_statePath);
+                StopControl("takeover-failed", error);
                 return false;
             }
-
-            _frequency.TryWriteMinimumFrequencyKHz(normalized.MinFrequencyKHz);
-            _frequency.TryWriteMaximumFrequencyKHz(normalized.MaxFrequencyKHz);
 
             var current = _frequency.ReadCurrentFrequencyKHz();
             var initial = SnapFrequency(current > 0 ? current : normalized.MinFrequencyKHz);
             initial = Math.Clamp(initial, normalized.MinFrequencyKHz, normalized.MaxFrequencyKHz);
 
-            if (!_frequency.TryWriteSetSpeedKHz(initial))
+            if (!WriteFrequencyLimits(normalized.MinFrequencyKHz, normalized.MaxFrequencyKHz) ||
+                !_frequency.TryWriteSetSpeedKHz(initial) || !OwnsGovernor())
             {
-                _logger.LogWarning("The initial frequency {Frequency} kHz could not be written.", initial);
+                error = $"the initial frequency {initial} kHz could not be applied";
+                StopControl("takeover-failed", error);
+                return false;
             }
 
-            _appliedFrequencyKHz = initial;
-            _kernelThermalRaised = RaiseKernelTrips(normalized);
+            _targetFrequencyKHz = initial;
+            _kernelThermalRaised = false;
             _kernelThermalRestoredByEmergency = false;
+            _temperatureAvailable = false;
             _predictor = new LoadPredictor(normalized.EwmaAlpha, normalized.TrendBeta);
             _thermalGovernor = BuildThermalGovernor(normalized);
             _thermalLimit = new ThermalLimit(int.MaxValue, int.MaxValue, false, "no-limit");
+            var now = _timeProvider.GetElapsedTime(_startTimestamp);
+            _lastThermalRead = now - TimeSpan.FromMilliseconds(normalized.ThermalIntervalMs);
+            UpdateThermal(normalized, now);
+
+            if (_temperatureAvailable && !_thermalLimit.Emergency)
+            {
+                _kernelThermalRaised = RaiseKernelTrips(normalized);
+            }
+
             _load.Reset();
             _engine.Reset();
-            _failedCpus.Clear();
+            _coreWriteRetries.Clear();
+            _observedCpus = _frequency.ReadOnlineCpus();
+            _lastLoadSample = null;
+            _nextHeartbeat = now + TimeSpan.FromSeconds(1);
+            _lastHeartbeat = now;
+            _nextFrequencyWrite = TimeSpan.Zero;
+            _frequencyWriteFailures = 0;
             _tickCount = 0;
-            _lastThermalRead = TimeSpan.Zero;
             _measuredWorkRateKHz = 0.0;
             _predictedWorkRateKHz = 0.0;
             _lastUtilization = [];
-            _targetOnlineCores = _frequency.ReadOnlineCpus().Count;
+            _targetOnlineCores = _observedCpus.Count;
             _lastError = null;
             _lastReason = "enabled";
             _enabled = true;
 
-            PublishStatus(normalized, initial, _frequency.ReadOnlineCpus());
+            PublishStatus(normalized, _frequency.ReadCurrentFrequencyKHz(), _observedCpus);
 
             _logger.LogInformation(
                 "CPU scheduler enabled: frequency {Min}-{Max} kHz, cores {Cores}-{MaxCores}, kernel thermal {Mode}.",
@@ -350,33 +398,19 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         {
             error = null;
 
-            if (!_enabled)
+            if (!_enabled && _restorePoint is null)
             {
                 return true;
             }
 
-            var restorePoint = _restorePoint;
-            _enabled = false;
-
-            if (restorePoint is not null && !Restore(restorePoint))
+            if (!StopControl("disabled", null))
             {
-                error = "the kernel state could not be restored completely";
-                _lastError = error;
+                error = _lastError;
+                return false;
             }
 
-            _restorePoint = null;
-            _kernelThermalRaised = false;
-            _kernelThermalRestoredByEmergency = false;
-            _predictor = null;
-            _thermalGovernor = null;
-            _lastReason = "disabled";
-            CpuSchedulerStateFile.TryDelete(_statePath);
-            TryDeleteHeartbeat();
-            _status = CpuSchedulerStatus.Disabled with { UpdatedAt = _timeProvider.GetUtcNow() };
-
             _logger.LogInformation("CPU scheduler disabled; the kernel state was restored.");
-
-            return error is null;
+            return true;
         }
     }
 
@@ -405,13 +439,19 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
 
             LogWarnings(warnings);
+            var previous = _options;
             _options = normalized;
             _opPoints = ResolveOpPoints(normalized);
             SaveOptions(normalized);
 
             if (_enabled)
             {
-                ApplyRunningOptions(normalized);
+                ApplyRunningOptions(previous, normalized);
+                if (!_enabled)
+                {
+                    error = _lastError;
+                    return false;
+                }
             }
 
             error = null;
@@ -489,6 +529,10 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
                 // A control loop that dies would leave the device without thermal management, so
                 // every failure is reported and the next iteration tries again.
                 _lastError = exception.Message;
+                _lastLoadSample = null;
+                _load.Reset();
+                _predictor?.Reset();
+                _engine.ResetPending();
                 _logger.LogWarning("The CPU scheduler iteration failed: {Message}", exception.Message);
             }
         }
@@ -526,233 +570,341 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     {
         var options = _options;
         var now = _timeProvider.GetElapsedTime(_startTimestamp);
+        var governor = _frequency.ReadGovernor();
 
-        var currentFrequency = _frequency.ReadCurrentFrequencyKHz();
-
-        if (currentFrequency <= 0)
+        if (governor != "userspace" || !File.Exists(_statePath))
         {
-            currentFrequency = _appliedFrequencyKHz;
-        }
-
-        var online = _frequency.ReadOnlineCpus();
-
-        if (online.Count == 0)
-        {
-            online = _capabilities.PresentCpus;
-        }
-
-        var sample = _metrics.Read();
-
-        if (sample.Cpus is null || sample.Cpus.Count == 0)
-        {
-            _lastError = "the counter source returned no CPU";
-            PublishStatus(options, currentFrequency, online);
+            var reason = governor != "userspace"
+                ? "the userspace CPU governor is no longer active"
+                : "the CPU scheduler restore point is missing";
+            StopControl("control-lost", reason, governor is not (null or "userspace"));
             return;
         }
 
-        var load = _load.Update(sample, online, currentFrequency);
-        _tickCount++;
-        _lastUtilization = load.CpuUtilization;
-        _measuredWorkRateKHz = EffectiveWorkRate(load, online, currentFrequency);
-
-        if (load.HasDelta && _predictor is not null)
-        {
-            _predictor.Update(_measuredWorkRateKHz);
-
-            var horizon = Math.Max(1, (int)Math.Round(options.PredictionHorizonMs / (double)Math.Max(1, options.SampleIntervalMs)));
-            _predictedWorkRateKHz = _predictor.Predict(horizon);
-        }
-        else
-        {
-            _predictedWorkRateKHz = _measuredWorkRateKHz;
-        }
-
+        _lastError = null;
+        var currentFrequency = _frequency.ReadCurrentFrequencyKHz();
+        var online = _frequency.ReadOnlineCpus();
+        ObserveCpus(online, now);
         UpdateThermal(options, now);
 
-        var ladder = BuildLadder(options);
-        var targetUtilization = options.TargetUtilization / 100.0;
-        var idleUtilization = options.IdleUtilization / 100.0;
-        var capacity = (double)Math.Max(1, currentFrequency) * Math.Max(1, online.Count);
-        var measuredUtilization = _measuredWorkRateKHz / capacity;
-        var spike = measuredUtilization > targetUtilization + (options.SpikeThreshold / 100.0);
+        if (options.ThermalEnabled && !_temperatureAvailable)
+        {
+            _lastError = "the CPU scheduler has no temperature reading";
+        }
 
+        var load = SampleLoad(online, currentFrequency, options, now);
+        var queued = load is { HasDelta: true } && load.RunningProcesses > online.Count &&
+            load.CpuUtilization.Any(value => value >= SaturationThreshold);
+        var work = load?.WorkRateKHz ?? 0.0;
+        _lastUtilization = load?.CpuUtilization ?? [];
+        _measuredWorkRateKHz = queued
+            ? Math.Max(work, (double)Math.Min(load!.RunningProcesses, _capabilities.PresentCpus.Count) * currentFrequency)
+            : work;
+        _predictedWorkRateKHz = _measuredWorkRateKHz;
+
+        if (load is { HasDelta: true } && _predictor is not null)
+        {
+            _predictor.Update(_measuredWorkRateKHz);
+            var horizon = Math.Max(1, (int)Math.Round(options.PredictionHorizonMs / (double)options.SampleIntervalMs));
+            _predictedWorkRateKHz = _predictor.Predict(horizon);
+        }
+
+        var (ladder, frequencies, knee, minCores, maxCores) = BuildLadder(options);
+        var targetUtilization = options.TargetUtilization / 100.0;
+        var capacity = (double)Math.Max(1, currentFrequency) * Math.Max(1, online.Count);
         var decision = _engine.Decide(new PolicyContext(
             ladder,
             currentFrequency,
             online.Count,
             _predictedWorkRateKHz,
-            _measuredWorkRateKHz,
+            work,
             targetUtilization,
-            idleUtilization,
+            options.IdleUtilization / 100.0,
             TimeSpan.FromMilliseconds(options.DownHoldMs),
             TimeSpan.FromMilliseconds(options.CoreCooldownMs),
-            spike,
-            now));
+            _measuredWorkRateKHz / capacity > targetUtilization + (options.SpikeThreshold / 100.0),
+            now)
+        {
+            AllowedFrequenciesKHz = frequencies,
+            MinFrequencyKHz = frequencies[0],
+            MaxFrequencyKHz = frequencies[^1],
+            KneeFrequencyKHz = knee,
+            MinOnlineCores = minCores,
+            MaxOnlineCores = maxCores,
+            ThermalEmergency = _thermalLimit.Emergency,
+            MetricsValid = load is { HasDelta: true } && (!options.ThermalEnabled || _temperatureAvailable),
+            SaturatedAndQueued = queued,
+            CoreUpHold = TimeSpan.FromMilliseconds(options.CoreUpHoldMs),
+            CoreDownHold = TimeSpan.FromMilliseconds(options.CoreDownHoldMs),
+        });
 
+        _tickCount++;
         _lastReason = decision.Reason;
         _targetOnlineCores = decision.OnlineCores;
+        _targetFrequencyKHz = decision.FrequencyKHz;
+        online = ApplyDecision(decision, online, currentFrequency, options, now);
 
-        online = ApplyDecision(decision, online, currentFrequency, options);
-        PublishStatus(options, currentFrequency, online);
-        WriteHeartbeat();
+        if (_enabled)
+        {
+            if (now >= _nextHeartbeat)
+            {
+                _nextHeartbeat = now + TimeSpan.FromSeconds(1);
+
+                if (WriteHeartbeat())
+                {
+                    _lastHeartbeat = now;
+                }
+                else if (now - _lastHeartbeat >= TimeSpan.FromSeconds(5))
+                {
+                    StopControl("control-lost", "the CPU scheduler heartbeat could not be refreshed for five seconds");
+                    return;
+                }
+                else
+                {
+                    _lastError ??= "the CPU scheduler heartbeat could not be refreshed";
+                }
+            }
+
+            PublishStatus(options, _frequency.ReadCurrentFrequencyKHz(), online);
+        }
     }
 
+    /// <summary>Applies frequency and topology requests and returns the observed online CPUs.</summary>
     private IReadOnlyList<int> ApplyDecision(
         PolicyDecision decision,
         IReadOnlyList<int> online,
         int currentFrequency,
-        CpuSchedulerOptions options)
+        CpuSchedulerOptions options,
+        TimeSpan now)
     {
-        var desiredCores = Math.Max(1, decision.OnlineCores);
-        var result = online;
-
-        if (desiredCores != online.Count)
-        {
-            result = AdjustCores(online, desiredCores, options);
-        }
-
         if (decision.FrequencyKHz > 0 && decision.FrequencyKHz != currentFrequency)
         {
-            if (_frequency.TryWriteSetSpeedKHz(decision.FrequencyKHz))
+            if (now >= _nextFrequencyWrite)
             {
-                _appliedFrequencyKHz = decision.FrequencyKHz;
+                if (_frequency.TryWriteSetSpeedKHz(decision.FrequencyKHz))
+                {
+                    _frequencyWriteFailures = 0;
+                    _nextFrequencyWrite = TimeSpan.Zero;
+                }
+                else
+                {
+                    _frequencyWriteFailures++;
+                    _nextFrequencyWrite = now + s_writeRetryInterval;
+                    _logger.LogWarning("The frequency {Frequency} kHz could not be written.", decision.FrequencyKHz);
+                }
             }
-            else
+
+            if (_frequencyWriteFailures > 0)
             {
-                _lastError = $"the frequency {decision.FrequencyKHz} kHz could not be written";
-                _logger.LogWarning("The frequency {Frequency} kHz could not be written.", decision.FrequencyKHz);
+                _lastError = $"the frequency {decision.FrequencyKHz} kHz could not be applied";
+            }
+
+            if (_frequencyWriteFailures >= MaxFrequencyWriteFailures)
+            {
+                StopControl("control-lost", _lastError);
+                return online;
             }
         }
+        else if (currentFrequency > 0)
+        {
+            _frequencyWriteFailures = 0;
+            _nextFrequencyWrite = TimeSpan.Zero;
+        }
 
-        return result;
+        var desiredCores = decision.OnlineCores;
+
+        if (online.Count == 0 || desiredCores <= 0 || desiredCores == online.Count)
+        {
+            return online;
+        }
+
+        var coreCap = Math.Min(options.MaxOnlineCores, _thermalLimit.MaxOnlineCores);
+
+        if (desiredCores < online.Count && online.Count <= coreCap && _frequencyWriteFailures > 0)
+        {
+            return online;
+        }
+
+        AdjustCores(online, desiredCores, options.AllowCpu0Offline, now);
+        var observed = _frequency.ReadOnlineCpus();
+
+        if (observed.Count == 0)
+        {
+            _lastError = "the CPU online state could not be read after a core request";
+        }
+        else if (!online.SequenceEqual(observed))
+        {
+            _logger.LogInformation(
+                "CPU online cores changed from {Previous} to {Current} for {Reason} (target {Target}).",
+                string.Join(',', online), string.Join(',', observed), decision.Reason, desiredCores);
+        }
+
+        ObserveCpus(observed, _timeProvider.GetElapsedTime(_startTimestamp));
+        return observed;
     }
 
-    private IReadOnlyList<int> AdjustCores(IReadOnlyList<int> online, int desired, CpuSchedulerOptions options)
+    /// <summary>Requests any needed core changes in the device's normal index order.</summary>
+    private void AdjustCores(IReadOnlyList<int> online, int desired, bool allowCpu0Offline, TimeSpan now)
     {
-        var current = new List<int>(online);
+        var count = online.Count;
 
-        if (desired > current.Count)
+        if (desired > count)
         {
             foreach (var cpu in _capabilities.PresentCpus)
             {
-                if (current.Count >= desired)
+                if (count == desired)
                 {
                     break;
                 }
 
-                if (current.Contains(cpu) || _failedCpus.Contains(cpu))
+                if (!online.Contains(cpu) && TryChangeCore(cpu, true, now))
                 {
-                    continue;
-                }
-
-                if (_frequency.TrySetCpuOnline(cpu, true))
-                {
-                    current.Add(cpu);
-                    current.Sort();
-                }
-                else
-                {
-                    _failedCpus.Add(cpu);
-                    _logger.LogWarning("CPU {Cpu} could not be brought online.", cpu);
+                    count++;
                 }
             }
+
+            return;
         }
-        else if (desired < current.Count)
+
+        for (var index = online.Count - 1; index >= 0 && count > desired; index--)
         {
-            for (var index = current.Count - 1; index >= 0 && current.Count > desired; index--)
+            var cpu = online[index];
+
+            if ((cpu != 0 || allowCpu0Offline) && TryChangeCore(cpu, false, now))
             {
-                var cpu = current[index];
-
-                if (cpu == 0 && !options.AllowCpu0Offline)
-                {
-                    continue;
-                }
-
-                if (_frequency.TrySetCpuOnline(cpu, false))
-                {
-                    current.RemoveAt(index);
-                }
-                else
-                {
-                    _failedCpus.Add(cpu);
-                    _logger.LogWarning("CPU {Cpu} could not be taken offline.", cpu);
-                }
+                count--;
             }
         }
-
-        return current;
     }
 
-    private double EffectiveWorkRate(CpuLoadSnapshot load, IReadOnlyList<int> online, int currentFrequencyKHz)
+    /// <summary>Requests one core change, with independent failure backoff for each core and direction.</summary>
+    private bool TryChangeCore(int cpu, bool online, TimeSpan now)
     {
-        var workRate = load.WorkRateKHz;
+        var key = (cpu, online);
 
-        if (!load.HasDelta || online.Count == 0)
+        if (_coreWriteRetries.TryGetValue(key, out var retryAt) && now < retryAt)
         {
-            return workRate;
+            return false;
         }
 
-        var saturated = false;
+        _coreWriteRetries[key] = now + s_writeRetryInterval;
 
-        foreach (var utilization in load.CpuUtilization)
+        if (_frequency.TrySetCpuOnline(cpu, online))
         {
-            if (utilization >= SaturationThreshold)
+            return true;
+        }
+
+        _lastError = $"CPU {cpu} could not be brought {(online ? "online" : "offline")}";
+        _logger.LogWarning("CPU {Cpu} could not be brought {State}.", cpu, online ? "online" : "offline");
+        return false;
+    }
+
+    /// <summary>Starts cooldown and discards pre-change CPU metrics when an online mask changes.</summary>
+    private void ObserveCpus(IReadOnlyList<int> online, TimeSpan now)
+    {
+        if (online.Count == 0)
+        {
+            return;
+        }
+
+        if (_coreWriteRetries.Count > 0)
+        {
+            foreach (var cpu in _capabilities.PresentCpus)
             {
-                saturated = true;
-                break;
+                _coreWriteRetries.Remove((cpu, online.Contains(cpu)));
             }
         }
 
-        if (!saturated || load.RunningProcesses <= online.Count)
+        if (_observedCpus.SequenceEqual(online))
         {
-            return workRate;
+            return;
         }
 
-        // Cores that are pegged hide the work of the processes that wait for a core, so the
-        // demand is raised to the number of runnable processes the device could serve.
-        var queuedCores = Math.Min(load.RunningProcesses, Math.Max(1, _capabilities.PresentCpus.Count));
-        return Math.Max(workRate, (double)queuedCores * currentFrequencyKHz);
+        _observedCpus = online;
+        _lastUtilization = [];
+        _lastLoadSample = null;
+        _load.Reset();
+        _predictor?.Reset();
+        _engine.ObserveCoreChange(now);
     }
 
-    private IReadOnlyList<PolicyCandidate> BuildLadder(CpuSchedulerOptions options)
+    /// <summary>Reads CPU counters and invalidates decisions that lack a continuous observation.</summary>
+    private CpuLoadSnapshot? SampleLoad(
+        IReadOnlyList<int> online, int frequency, CpuSchedulerOptions options, TimeSpan now)
     {
-        var candidates = EfficiencyModel.SelectCandidateFrequencies(
-            _opPoints,
-            options.MinFrequencyKHz,
-            options.MaxFrequencyKHz,
-            options.SkipInefficientFrequencies);
-
-        if (candidates.Count == 0)
+        if (online.Count == 0 || frequency <= 0)
         {
-            var fallback = options.MinFrequencyKHz > 0 ? options.MinFrequencyKHz : _capabilities.MinimumFrequencyKHz;
-            candidates = [fallback > 0 ? fallback : 1];
+            _lastError = "the online CPUs or CPU frequency could not be read";
+            _lastLoadSample = null;
+            _load.Reset();
+            _predictor?.Reset();
+            return null;
         }
 
+        if (_lastLoadSample is { } previous && now - previous > TimeSpan.FromMilliseconds(options.SampleIntervalMs * 2))
+        {
+            _load.Reset();
+        }
+
+        CpuMetricsSample sample;
+
+        try
+        {
+            sample = _metrics.Read();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _lastError = $"the CPU counters could not be read: {exception.Message}";
+            sample = default;
+        }
+
+        if (sample.Cpus is null || sample.Cpus.Count == 0)
+        {
+            _lastError ??= "the counter source returned no CPU";
+            _lastLoadSample = null;
+            _load.Reset();
+            _predictor?.Reset();
+            return null;
+        }
+
+        _lastLoadSample = now;
+        var load = _load.Update(sample, online, frequency);
+
+        if (!load.HasDelta)
+        {
+            _predictor?.Reset();
+        }
+
+        return load;
+    }
+
+    /// <summary>Resolves operating points and the independent frequency and core bounds.</summary>
+    private (IReadOnlyList<PolicyCandidate> Ladder, IReadOnlyList<int> Frequencies, int Knee, int MinCores, int MaxCores)
+        BuildLadder(CpuSchedulerOptions options)
+    {
         var frequencyCap = Math.Min(options.MaxFrequencyKHz, _thermalLimit.MaxFrequencyKHz);
 
         if (_onBattery && options.OnBatteryMaxFrequencyKHz > 0)
         {
-            frequencyCap = Math.Min(frequencyCap, options.OnBatteryMaxFrequencyKHz);
+            frequencyCap = Math.Max(options.MinFrequencyKHz, Math.Min(frequencyCap, options.OnBatteryMaxFrequencyKHz));
         }
 
-        if (frequencyCap <= 0)
-        {
-            frequencyCap = candidates[^1];
-        }
-
-        var effective = new List<int>();
-
-        foreach (var frequency in candidates)
-        {
-            if (frequency <= frequencyCap)
-            {
-                effective.Add(frequency);
-            }
-        }
+        var effective = EfficiencyModel.SelectCandidateFrequencies(
+            _opPoints, options.MinFrequencyKHz, frequencyCap, options.SkipInefficientFrequencies);
 
         if (effective.Count == 0)
         {
-            effective.Add(candidates[0]);
+            var fallback = _capabilities.MinimumFrequencyKHz;
+
+            foreach (var frequency in _capabilities.AvailableFrequenciesKHz)
+            {
+                if (frequency <= frequencyCap)
+                {
+                    fallback = Math.Max(fallback, frequency);
+                }
+            }
+
+            effective = [Math.Max(1, fallback)];
         }
 
         var knee = EfficiencyModel.ComputeSweetSpot(_opPoints);
@@ -803,7 +955,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
         }
 
-        return result;
+        return (result, effective, kneeFrequency, coresFloor, coresCap);
     }
 
     private void UpdateThermal(CpuSchedulerOptions options, TimeSpan now)
@@ -832,44 +984,57 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
         }
 
-        if (temperature == int.MinValue || _thermalGovernor is null)
+        _temperatureAvailable = temperature != int.MinValue && _thermalGovernor is not null;
+
+        if (!_temperatureAvailable)
         {
-            _thermalLimit = new ThermalLimit(int.MaxValue, int.MaxValue, false, "no-reading");
+            SuspendKernelTrips();
             return;
         }
 
         _temperatureCelsius = temperature;
-        _thermalLimit = _thermalGovernor.Evaluate(temperature);
+        _thermalLimit = _thermalGovernor!.Evaluate(temperature);
 
-        if (_thermalLimit.Emergency && _kernelThermalRaised)
+        if (_thermalLimit.Emergency)
         {
-            _logger.LogError(
-                "Thermal emergency at {Temperature} C; the kernel thermal trips are restored.",
-                temperature);
+            if (!_kernelThermalRestoredByEmergency)
+            {
+                _logger.LogError("CPU thermal emergency at {Temperature} C.", temperature);
+            }
 
-            RestoreTrips();
-            _kernelThermalRaised = false;
-            _kernelThermalRestoredByEmergency = true;
+            SuspendKernelTrips();
             return;
         }
 
         if (_kernelThermalRestoredByEmergency &&
             temperature <= options.ThermalEmergencyCelsius - options.ThermalHysteresisCelsius)
         {
-            _kernelThermalRaised = RaiseKernelTrips(options);
-            _kernelThermalRestoredByEmergency = false;
+            SuspendKernelTrips();
 
-            _logger.LogInformation(
-                "The temperature fell to {Temperature} C; the scheduler owns the throttling again.",
-                temperature);
+            if (!_kernelThermalRaised)
+            {
+                _kernelThermalRestoredByEmergency = false;
+                _kernelThermalRaised = RaiseKernelTrips(options);
+            }
         }
     }
 
     private CpuSchedulerRestorePoint CaptureRestorePoint()
     {
+        return new CpuSchedulerRestorePoint(
+            _frequency.ReadGovernor() ?? string.Empty,
+            _frequency.ReadMinimumFrequencyKHz(),
+            _frequency.ReadMaximumFrequencyKHz(),
+            _frequency.ReadOnlineCpus(),
+            CaptureThermalTrips(_options.ThermalZones));
+    }
+
+    /// <summary>Captures the writable thermal thresholds before they can be changed.</summary>
+    private IReadOnlyList<ThermalTripRestore> CaptureThermalTrips(string thermalZones)
+    {
         var trips = new List<ThermalTripRestore>();
 
-        foreach (var zone in ParseZones(_options.ThermalZones))
+        foreach (var zone in ParseZones(thermalZones))
         {
             foreach (var trip in _thermal.ReadTrips(zone))
             {
@@ -880,22 +1045,18 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
         }
 
-        return new CpuSchedulerRestorePoint(
-            _frequency.ReadGovernor() ?? string.Empty,
-            _frequency.ReadMinimumFrequencyKHz(),
-            _frequency.ReadMaximumFrequencyKHz(),
-            _frequency.ReadOnlineCpus(),
-            trips);
+        return trips;
     }
 
     private bool RaiseKernelTrips(CpuSchedulerOptions options)
     {
-        if (options.KernelThermal != KernelThermalMode.Raise || !options.ThermalEnabled)
+        if (_restorePoint is not { } point || options.KernelThermal != KernelThermalMode.Raise || !options.ThermalEnabled)
         {
             return false;
         }
 
         var failed = 0;
+        var changed = 0;
 
         foreach (var zone in ParseZones(options.ThermalZones))
         {
@@ -903,13 +1064,16 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             {
                 if (!trip.Writable ||
                     string.Equals(trip.Type, "critical", StringComparison.Ordinal) ||
-                    trip.TemperatureCelsius >= options.KernelPassiveTripCelsius)
+                    trip.TemperatureCelsius >= options.KernelPassiveTripCelsius ||
+                    !point.Trips.Any(saved => saved.ZoneType == zone && saved.Index == trip.Index))
                 {
                     continue;
                 }
 
-                if (_thermal.TryWriteTripTemperatureCelsius(zone, trip.Index, options.KernelPassiveTripCelsius))
+                if (_thermal.TryWriteTripTemperatureCelsius(zone, trip.Index, options.KernelPassiveTripCelsius) &&
+                    ThermalTripMatches(new ThermalTripRestore(zone, trip.Index, options.KernelPassiveTripCelsius)))
                 {
+                    changed++;
                     _logger.LogInformation(
                         "Raised the {Type} trip {Index} of thermal zone {Zone} from {Old} C to {New} C.",
                         trip.Type,
@@ -930,99 +1094,245 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
         }
 
-        return failed == 0;
+        if (failed != 0)
+        {
+            _kernelThermalRestoredByEmergency = !RestoreTrips(point.Trips);
+            return _kernelThermalRestoredByEmergency;
+        }
+
+        return changed > 0;
     }
 
-    private void RestoreTrips()
+    /// <summary>Hands thermal throttling back to the kernel and retains any incomplete recovery.</summary>
+    private void SuspendKernelTrips()
     {
-        if (_restorePoint is null)
-        {
-            return;
-        }
+        _kernelThermalRestoredByEmergency = true;
 
-        foreach (var trip in _restorePoint.Trips)
+        if (_kernelThermalRaised)
         {
-            _thermal.TryWriteTripTemperatureCelsius(trip.ZoneType, trip.Index, trip.TemperatureCelsius);
+            _kernelThermalRaised = !RestoreTrips(_restorePoint?.Trips ?? []);
         }
     }
 
-    private bool Restore(CpuSchedulerRestorePoint point)
+    /// <summary>Restores thermal thresholds whose observed value differs from the saved value.</summary>
+    private bool RestoreTrips(IReadOnlyList<ThermalTripRestore> trips)
     {
         var restored = true;
 
-        foreach (var trip in point.Trips)
+        foreach (var trip in trips)
         {
-            if (!_thermal.TryWriteTripTemperatureCelsius(trip.ZoneType, trip.Index, trip.TemperatureCelsius))
+            if (!ThermalTripMatches(trip))
             {
-                restored = false;
-            }
-        }
-
-        if (!string.IsNullOrEmpty(point.Governor) && !_frequency.TryWriteGovernor(point.Governor))
-        {
-            restored = false;
-        }
-
-        if (point.MinimumFrequencyKHz > 0 && !_frequency.TryWriteMinimumFrequencyKHz(point.MinimumFrequencyKHz))
-        {
-            restored = false;
-        }
-
-        if (point.MaximumFrequencyKHz > 0 && !_frequency.TryWriteMaximumFrequencyKHz(point.MaximumFrequencyKHz))
-        {
-            restored = false;
-        }
-
-        var online = new HashSet<int>(point.OnlineCpus);
-
-        foreach (var cpu in _frequency.ReadPresentCpus())
-        {
-            if (!_frequency.TrySetCpuOnline(cpu, online.Contains(cpu)))
-            {
-                restored = false;
+                restored &= _thermal.TryWriteTripTemperatureCelsius(trip.ZoneType, trip.Index, trip.TemperatureCelsius) &&
+                    ThermalTripMatches(trip);
             }
         }
 
         return restored;
     }
 
-    private void RestoreAfterUncleanShutdown()
+    /// <summary>Checks the current value of a thermal threshold against an expected value.</summary>
+    private bool ThermalTripMatches(ThermalTripRestore trip) => _thermal.ReadTrips(trip.ZoneType).Any(current =>
+        current.Index == trip.Index && current.TemperatureCelsius == trip.TemperatureCelsius);
+
+    /// <summary>Restores changed settings, leaving an incomplete restore point available for retry.</summary>
+    private bool Restore(CpuSchedulerRestorePoint point)
     {
+        var restored = RestoreTrips(point.Trips);
+
+        if (point.Governor.Length > 0 && _frequency.ReadGovernor() != point.Governor)
+        {
+            restored &= _frequency.TryWriteGovernor(point.Governor);
+        }
+
+        restored &= WriteFrequencyLimits(point.MinimumFrequencyKHz, point.MaximumFrequencyKHz);
+        var online = _frequency.ReadOnlineCpus();
+
+        if (online.Count == 0 || point.OnlineCpus.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var cpu in point.OnlineCpus)
+        {
+            if (!online.Contains(cpu))
+            {
+                restored &= _frequency.TrySetCpuOnline(cpu, true);
+            }
+        }
+
+        online = _frequency.ReadOnlineCpus();
+
+        if (!point.OnlineCpus.All(online.Contains))
+        {
+            return false;
+        }
+
+        foreach (var cpu in online)
+        {
+            if (!point.OnlineCpus.Contains(cpu))
+            {
+                restored &= _frequency.TrySetCpuOnline(cpu, false);
+            }
+        }
+
+        return restored && point.OnlineCpus.SequenceEqual(_frequency.ReadOnlineCpus());
+    }
+
+    /// <summary>Writes a frequency range in an order that keeps its intermediate bounds valid.</summary>
+    private bool WriteFrequencyLimits(int minimum, int maximum)
+    {
+        var previousMinimum = _frequency.ReadMinimumFrequencyKHz();
+        var previousMaximum = _frequency.ReadMaximumFrequencyKHz();
+
+        if (maximum > 0 && minimum > previousMaximum)
+        {
+            return _frequency.TryWriteMaximumFrequencyKHz(maximum) &&
+                (minimum == previousMinimum || _frequency.TryWriteMinimumFrequencyKHz(minimum));
+        }
+
+        return (minimum <= 0 || minimum == previousMinimum || _frequency.TryWriteMinimumFrequencyKHz(minimum)) &&
+            (maximum <= 0 || maximum == previousMaximum || _frequency.TryWriteMaximumFrequencyKHz(maximum));
+    }
+
+    /// <summary>Checks whether the governor still accepts userspace speed requests.</summary>
+    private bool OwnsGovernor() => _frequency.ReadGovernor() == "userspace";
+
+    /// <summary>Stops the policy and restores the saved state, optionally keeping an external governor.</summary>
+    private bool StopControl(string reason, string? error, bool preserveGovernor = false)
+    {
+        _enabled = false;
+        _lastReason = reason;
+        var point = _restorePoint;
+
+        if (preserveGovernor && point is not null)
+        {
+            point = point with { Governor = string.Empty };
+            _restorePoint = point;
+
+            if (!CpuSchedulerStateFile.TryWrite(_statePath, point, out var stateError))
+            {
+                _logger.LogWarning("The external governor could not be recorded in the restore point: {Message}", stateError);
+            }
+        }
+
+        var restored = point is null || Restore(point);
+
+        if (restored)
+        {
+            CpuSchedulerStateFile.TryDelete(_statePath);
+            restored = !File.Exists(_statePath);
+        }
+        else if (point is not null && !File.Exists(_statePath) &&
+            !CpuSchedulerStateFile.TryWrite(_statePath, point, out var persistenceError))
+        {
+            _logger.LogError("The CPU scheduler restore point could not be recovered: {Message}", persistenceError);
+        }
+
+        if (restored)
+        {
+            _restorePoint = null;
+            _kernelThermalRaised = false;
+        }
+        else
+        {
+            error = error is null
+                ? "the kernel state could not be restored completely"
+                : $"{error}. The kernel state could not be restored completely";
+        }
+
+        TryDeleteHeartbeat();
+        _kernelThermalRestoredByEmergency = false;
+        _predictor = null;
+        _thermalGovernor = null;
+        _lastError = error;
+        _status = CpuSchedulerStatus.Disabled with
+        {
+            Governor = _frequency.ReadGovernor() ?? string.Empty,
+            KernelThermalRaised = _kernelThermalRaised,
+            CurrentFrequencyKHz = _frequency.ReadCurrentFrequencyKHz(),
+            OnlineCpus = _frequency.ReadOnlineCpus(),
+            LastDecisionReason = reason,
+            LastError = error,
+            UpdatedAt = _timeProvider.GetUtcNow(),
+        };
+
+        if (error is not null)
+        {
+            _logger.LogWarning("CPU scheduler stopped: {Message}.", error);
+        }
+
+        return restored;
+    }
+
+    /// <summary>Attempts recovery of saved kernel state before enabling the scheduler.</summary>
+    private bool RestoreAfterUncleanShutdown()
+    {
+        if (!File.Exists(_statePath))
+        {
+            return _restorePoint is null || StopControl("restore-pending", null);
+        }
+
         var point = CpuSchedulerStateFile.TryRead(_statePath);
 
         if (point is null)
         {
+            return false;
+        }
+
+        _logger.LogWarning("Found the scheduler state file {Path}; restoring the kernel state of the previous run.", _statePath);
+        _restorePoint = point;
+        return StopControl("restore-pending", null);
+    }
+
+    /// <summary>Applies configuration to an owned policy while keeping its recovery data current.</summary>
+    private void ApplyRunningOptions(CpuSchedulerOptions previous, CpuSchedulerOptions options)
+    {
+        var governor = _frequency.ReadGovernor();
+
+        if (governor != "userspace" || !File.Exists(_statePath))
+        {
+            StopControl("control-lost", "the CPU scheduler no longer owns the policy", governor is not (null or "userspace"));
             return;
         }
 
-        _logger.LogWarning(
-            "Found the scheduler state file {Path}; restoring the kernel state of the previous run.",
-            _statePath);
-
-        Restore(point);
-        CpuSchedulerStateFile.TryDelete(_statePath);
-        TryDeleteHeartbeat();
-    }
-
-    private void ApplyRunningOptions(CpuSchedulerOptions options)
-    {
-        _frequency.TryWriteMinimumFrequencyKHz(options.MinFrequencyKHz);
-        _frequency.TryWriteMaximumFrequencyKHz(options.MaxFrequencyKHz);
-
-        var current = _frequency.ReadCurrentFrequencyKHz();
-        var clamped = Math.Clamp(
-            current > 0 ? current : _appliedFrequencyKHz,
-            options.MinFrequencyKHz,
-            options.MaxFrequencyKHz);
-
-        if (clamped != current && _frequency.TryWriteSetSpeedKHz(clamped))
+        if (!WriteFrequencyLimits(options.MinFrequencyKHz, options.MaxFrequencyKHz))
         {
-            _appliedFrequencyKHz = clamped;
+            StopControl("control-lost", "the CPU scheduler frequency limits could not be applied");
+            return;
+        }
+
+        if (_restorePoint is { } point &&
+            (previous.ThermalZones != options.ThermalZones || previous.KernelThermal != options.KernelThermal ||
+             previous.ThermalEnabled != options.ThermalEnabled ||
+             previous.KernelPassiveTripCelsius != options.KernelPassiveTripCelsius))
+        {
+            if (!RestoreTrips(point.Trips))
+            {
+                StopControl("control-lost", "the previous thermal thresholds could not be restored");
+                return;
+            }
+
+            _kernelThermalRaised = false;
+            if (previous.ThermalZones != options.ThermalZones)
+            {
+                var updatedPoint = point with { Trips = CaptureThermalTrips(options.ThermalZones) };
+                if (!CpuSchedulerStateFile.TryWrite(_statePath, updatedPoint, out var error))
+                {
+                    StopControl("control-lost", $"the new thermal thresholds could not be saved: {error}");
+                    return;
+                }
+
+                _restorePoint = updatedPoint;
+            }
         }
 
         _predictor = new LoadPredictor(options.EwmaAlpha, options.TrendBeta);
         _thermalGovernor = BuildThermalGovernor(options);
-        _engine.Reset();
+        var now = _timeProvider.GetElapsedTime(_startTimestamp);
+        _lastThermalRead = now - TimeSpan.FromMilliseconds(options.ThermalIntervalMs);
+        _engine.ResetPending();
+        UpdateThermal(options, now);
         SyncKernelThermal(options);
     }
 
@@ -1030,7 +1340,8 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     {
         if (options.KernelThermal == KernelThermalMode.Raise && options.ThermalEnabled)
         {
-            if (!_kernelThermalRaised)
+            if (!_kernelThermalRaised && _temperatureAvailable && !_thermalLimit.Emergency &&
+                !_kernelThermalRestoredByEmergency)
             {
                 _kernelThermalRaised = RaiseKernelTrips(options);
             }
@@ -1040,8 +1351,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
 
         if (_kernelThermalRaised)
         {
-            RestoreTrips();
-            _kernelThermalRaised = false;
+            _kernelThermalRaised = !RestoreTrips(_restorePoint?.Trips ?? []);
         }
     }
 
@@ -1100,7 +1410,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             options.KernelThermal,
             _kernelThermalRaised,
             currentFrequencyKHz,
-            _appliedFrequencyKHz,
+            _targetFrequencyKHz,
             options.MinFrequencyKHz,
             options.MaxFrequencyKHz,
             EfficiencyModel.ComputeSweetSpot(_opPoints),
@@ -1200,17 +1510,20 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         }
     }
 
-    private void WriteHeartbeat()
+    /// <summary>Publishes a complete heartbeat for the watchdog and reports write failures.</summary>
+    private bool WriteHeartbeat()
     {
         try
         {
-            File.WriteAllText(
+            CpuSchedulerStateFile.WriteAtomic(
                 _heartbeatPath,
                 _timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug("The scheduler heartbeat could not be written: {Message}", exception.Message);
+            return false;
         }
     }
 

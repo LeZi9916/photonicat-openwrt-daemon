@@ -85,8 +85,8 @@ public sealed class CpuSchedulerServiceTests
         Assert.Null(error);
 
         Assert.Equal("schedutil", fixture.Frequency.Governor);
-        Assert.Equal(408000, fixture.Frequency.MinimumWrites[^1]);
-        Assert.Equal(1992000, fixture.Frequency.MaximumWrites[^1]);
+        Assert.Equal(408000, fixture.Frequency.MinimumFrequencyKHz);
+        Assert.Equal(1992000, fixture.Frequency.MaximumFrequencyKHz);
         Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
         Assert.Contains(("cpu-thermal", 0, 70), fixture.Thermal.TripWrites);
         Assert.Contains(("cpu-thermal", 1, 75), fixture.Thermal.TripWrites);
@@ -110,11 +110,7 @@ public sealed class CpuSchedulerServiceTests
         var fixture = new Fixture();
         fixture.Service.TryEnable(out _);
 
-        fixture.Metrics.Enqueue(90, 10);
-        fixture.Metrics.Enqueue(90, 10);
-
-        fixture.Service.Tick();
-        fixture.Service.Tick();
+        fixture.Sample(90, 10, iterations: 3);
 
         Assert.Equal(1992000, fixture.Frequency.SetSpeedWrites[^1]);
         Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
@@ -128,12 +124,10 @@ public sealed class CpuSchedulerServiceTests
         fixture.Frequency.OnlineCpus.Remove(2);
         fixture.Service.TryEnable(out _);
 
-        fixture.Metrics.Enqueue(100, 0, 4);
-        fixture.Metrics.Enqueue(100, 0, 4);
+        fixture.Sample(100, 0, runnable: 4, iterations: 6);
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
 
-        fixture.Service.Tick();
-        fixture.Service.Tick();
-
+        fixture.Sample(100, 0, runnable: 4);
         Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
         Assert.Equal(1992000, fixture.Frequency.SetSpeedWrites[^1]);
     }
@@ -146,14 +140,12 @@ public sealed class CpuSchedulerServiceTests
         fixture.Frequency.OnlineCpus.Remove(2);
         fixture.Service.TryEnable(out _);
 
-        fixture.Metrics.Enqueue(100, 0, 2);
-        fixture.Metrics.Enqueue(100, 0, 2);
+        fixture.Sample(100, 0, runnable: 2, iterations: 2);
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
+        Assert.Equal(1992000, fixture.Frequency.CurrentFrequencyKHz);
 
-        fixture.Service.Tick();
-        fixture.Service.Tick();
-
-        Assert.Equal(3, fixture.Frequency.OnlineCpus.Count);
-        Assert.Equal(1416000, fixture.Frequency.SetSpeedWrites[^1]);
+        fixture.Sample(100, 0, runnable: 2, iterations: 6);
+        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
     }
 
     [Fact]
@@ -162,17 +154,11 @@ public sealed class CpuSchedulerServiceTests
         var fixture = new Fixture();
         fixture.Service.TryEnable(out _);
 
-        fixture.Metrics.Enqueue(5, 95);
-        fixture.Metrics.Enqueue(5, 95);
-
-        fixture.Service.Tick();
-        fixture.Service.Tick();
-
+        fixture.Sample(5, 95, iterations: 151);
         Assert.Equal(4, fixture.Frequency.OnlineCpus.Count);
+        Assert.Equal(408000, fixture.Frequency.CurrentFrequencyKHz);
 
-        fixture.Clock.Advance(2_500_000);
-        fixture.Metrics.Enqueue(5, 95);
-        fixture.Service.Tick();
+        fixture.Sample(5, 95);
 
         Assert.Equal([0, 1, 2], fixture.Frequency.OnlineCpus);
         Assert.Contains((3, false), fixture.Frequency.OnlineWrites);
@@ -184,12 +170,7 @@ public sealed class CpuSchedulerServiceTests
         var fixture = new Fixture(new CpuSchedulerOptions { MinOnlineCores = 1, MaxOnlineCores = 4 });
         fixture.Service.TryEnable(out _);
 
-        for (var iteration = 0; iteration < 24; iteration++)
-        {
-            fixture.Metrics.Enqueue(1, 99);
-            fixture.Service.Tick();
-            fixture.Clock.Advance(2_500_000);
-        }
+        fixture.Sample(1, 99, iterations: 480);
 
         Assert.Equal([0], fixture.Frequency.OnlineCpus);
         Assert.Equal([3, 2, 1], fixture.Frequency.OnlineWrites.Where(write => !write.Online).Select(write => write.Cpu));
@@ -256,7 +237,7 @@ public sealed class CpuSchedulerServiceTests
         fixture.Service.Tick();
         fixture.Service.Tick();
 
-        Assert.Equal(408000, fixture.Frequency.SetSpeedWrites[^1]);
+        Assert.Equal(1104000, fixture.Frequency.SetSpeedWrites[^1]);
         Assert.DoesNotContain(fixture.Frequency.SetSpeedWrites.Skip(1), frequency => frequency > 1104000);
     }
 
@@ -362,6 +343,7 @@ public sealed class CpuSchedulerServiceTests
             [new ThermalTripRestore("cpu-thermal", 0, 70)]);
 
         Assert.True(CpuSchedulerStateFile.TryWrite(fixture.StatePath, point, out _));
+        Assert.True(fixture.Thermal.TryWriteTripTemperatureCelsius("cpu-thermal", 0, 90));
 
         await fixture.Service.StartAsync(CancellationToken.None);
 
@@ -390,6 +372,194 @@ public sealed class CpuSchedulerServiceTests
         await fixture.Service.StopAsync();
 
         Assert.False(fixture.Service.IsEnabled);
+        Assert.Equal("schedutil", fixture.Frequency.Governor);
+    }
+
+    /// <summary>Verifies that a failed initial speed request leaves thermal trips and governor safe.</summary>
+    [Fact]
+    public void TryEnable_WhenTheInitialFrequencyFails_RestoresTheGovernor()
+    {
+        using var fixture = new Fixture();
+        fixture.Frequency.SetSpeedWritable = false;
+
+        Assert.False(fixture.Service.TryEnable(out var error));
+        Assert.Contains("initial frequency", error);
+        Assert.Equal("schedutil", fixture.Frequency.Governor);
+        Assert.DoesNotContain(fixture.Thermal.TripWrites, write => write.Celsius == 90);
+        Assert.False(File.Exists(fixture.StatePath));
+        Assert.False(File.Exists(fixture.HeartbeatPath));
+    }
+
+    /// <summary>Verifies that taking over requires a recoverable state file.</summary>
+    [Fact]
+    public void TryEnable_WhenTheRestorePointCannotBePublished_LeavesTheGovernorAlone()
+    {
+        using var fixture = new Fixture();
+        Directory.CreateDirectory(fixture.StatePath);
+
+        Assert.False(fixture.Service.TryEnable(out var error));
+        Assert.Contains("restore point", error);
+        Assert.Empty(fixture.Frequency.GovernorWrites);
+        Assert.False(File.Exists(fixture.HeartbeatPath));
+    }
+
+    /// <summary>Verifies that losing the governor stops normal policy and preserves an external choice.</summary>
+    [Fact]
+    public void Tick_ExternalGovernorIsPreservedAfterARecoveryFailure()
+    {
+        using var fixture = new Fixture();
+        Assert.True(fixture.Service.TryEnable(out _));
+        fixture.Frequency.Governor = "performance";
+        fixture.Thermal.FailingTripWrites.Add("cpu-thermal:0");
+
+        fixture.Service.Tick();
+
+        var status = fixture.Service.GetStatus();
+        Assert.False(status.Enabled);
+        Assert.Equal("control-lost", status.LastDecisionReason);
+        Assert.Equal("performance", status.Governor);
+        Assert.Single(fixture.Frequency.SetSpeedWrites);
+        Assert.Empty(fixture.Frequency.OnlineWrites);
+        Assert.True(File.Exists(fixture.StatePath));
+        Assert.NotNull(CpuSchedulerStateFile.TryRead(fixture.StatePath));
+        Assert.Equal(string.Empty, CpuSchedulerStateFile.TryRead(fixture.StatePath)!.Governor);
+        Assert.Contains("could not be restored completely", status.LastError);
+        Assert.False(fixture.Service.TryEnable(out _));
+
+        fixture.Thermal.FailingTripWrites.Clear();
+        Assert.True(fixture.Service.TryDisable(out _));
+        Assert.Equal("performance", fixture.Frequency.Governor);
+        Assert.False(File.Exists(fixture.StatePath));
+    }
+
+    /// <summary>Verifies that the service uses its in-memory copy if the restore point disappears.</summary>
+    [Fact]
+    public void Tick_MissingRestorePoint_ReturnsControlToTheKernel()
+    {
+        using var fixture = new Fixture();
+        Assert.True(fixture.Service.TryEnable(out _));
+        File.Delete(fixture.StatePath);
+
+        fixture.Service.Tick();
+
+        Assert.False(fixture.Service.IsEnabled);
+        Assert.Equal("schedutil", fixture.Frequency.Governor);
+        Assert.Equal("the CPU scheduler restore point is missing", fixture.Service.GetStatus().LastError);
+        Assert.Equal(70, fixture.Thermal.Trips["cpu-thermal"][0].TemperatureCelsius);
+    }
+
+    /// <summary>Verifies that a partial core change starts cooldown that survives reconfiguration.</summary>
+    [Fact]
+    public void Tick_PartialCoreUp_UsesObservedMaskAndKeepsCooldownOnHotUpdate()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions { CoreUpHoldMs = 0 });
+        fixture.Frequency.OnlineCpus.RemoveRange(1, 3);
+        fixture.Frequency.FailingCpus.Add(1);
+        Assert.True(fixture.Service.TryEnable(out _));
+
+        fixture.Sample(100, 0, runnable: 4, iterations: 2);
+
+        Assert.Equal([0, 2, 3], fixture.Service.GetStatus().OnlineCpus);
+        Assert.Equal(4, fixture.Service.GetStatus().TargetOnlineCores);
+        fixture.Frequency.FailingCpus.Clear();
+        Assert.True(fixture.Service.TryApplyOptions(fixture.Service.GetOptions(), out _));
+
+        fixture.Sample(100, 0, runnable: 4, iterations: 29);
+        Assert.Equal([0, 2, 3], fixture.Frequency.OnlineCpus);
+
+        fixture.Sample(100, 0, runnable: 4);
+        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
+    }
+
+    /// <summary>Verifies that transient set-speed failures are retried at most once a second.</summary>
+    [Fact]
+    public void Tick_ThreeConsecutiveSpeedFailures_StopControl()
+    {
+        using var fixture = new Fixture();
+        Assert.True(fixture.Service.TryEnable(out _));
+        fixture.Frequency.SetSpeedWritable = false;
+
+        fixture.Sample(100, 0, iterations: 21);
+        Assert.True(fixture.Service.IsEnabled);
+
+        fixture.Sample(100, 0);
+        Assert.False(fixture.Service.IsEnabled);
+        Assert.Equal("control-lost", fixture.Service.GetStatus().LastDecisionReason);
+        Assert.Equal("schedutil", fixture.Frequency.Governor);
+    }
+
+    /// <summary>Verifies that missing telemetry suspends load decisions and restores the passive trips.</summary>
+    [Fact]
+    public void Tick_MissingTemperature_RestoresKernelTripsAndPreservesTheMask()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions { CoreDownHoldMs = 0 });
+        Assert.True(fixture.Service.TryEnable(out _));
+        fixture.Thermal.Temperatures.Clear();
+        fixture.Clock.Advance(1_000_000);
+
+        fixture.Sample(1, 99, iterations: 5);
+
+        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
+        Assert.Equal(70, fixture.Thermal.Trips["cpu-thermal"][0].TemperatureCelsius);
+        Assert.False(fixture.Service.GetStatus().KernelThermalRaised);
+        Assert.Equal("invalid-metrics", fixture.Service.GetStatus().LastDecisionReason);
+    }
+
+    /// <summary>Verifies that missing CPU counters cannot block hard thermal limits.</summary>
+    [Fact]
+    public void Tick_ThermalEmergencyWithoutCpuCounters_StillAppliesHardLimits()
+    {
+        using var fixture = new Fixture();
+        Assert.True(fixture.Service.TryEnable(out _));
+        fixture.Thermal.Temperatures["cpu-thermal"] = 90;
+        fixture.Clock.Advance(1_000_000);
+
+        fixture.Service.Tick();
+
+        Assert.Equal([0], fixture.Frequency.OnlineCpus);
+        Assert.Equal(408000, fixture.Frequency.CurrentFrequencyKHz);
+        Assert.Equal("thermal-emergency", fixture.Service.GetStatus().LastDecisionReason);
+        Assert.False(fixture.Service.GetStatus().KernelThermalRaised);
+    }
+
+    /// <summary>Verifies that changing thermal zones updates both actual thresholds and their restore point.</summary>
+    [Fact]
+    public void TryApplyOptions_ChangingThermalZones_RestoresThePreviousZoneAndSavesTheNewOne()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions { ThermalZones = "cpu-thermal" });
+        Assert.True(fixture.Service.TryEnable(out _));
+        Assert.Equal(90, fixture.Thermal.Trips["cpu-thermal"][0].TemperatureCelsius);
+        Assert.Equal(70, fixture.Thermal.Trips["gpu-thermal"][0].TemperatureCelsius);
+        var options = fixture.Service.GetOptions() with { ThermalZones = "gpu-thermal" };
+
+        Assert.True(fixture.Service.TryApplyOptions(options, out _));
+
+        Assert.Equal(70, fixture.Thermal.Trips["cpu-thermal"][0].TemperatureCelsius);
+        Assert.Equal(90, fixture.Thermal.Trips["gpu-thermal"][0].TemperatureCelsius);
+        var point = CpuSchedulerStateFile.TryRead(fixture.StatePath);
+        Assert.NotNull(point);
+        Assert.Contains(new ThermalTripRestore("gpu-thermal", 0, 70), point.Trips);
+        Assert.True(fixture.Service.TryDisable(out _));
+        Assert.Equal(70, fixture.Thermal.Trips["gpu-thermal"][0].TemperatureCelsius);
+    }
+
+    /// <summary>Verifies that heartbeat failures receive a bounded retry period.</summary>
+    [Fact]
+    public void Tick_PersistentHeartbeatFailure_StopsBeforeTheWatchdogTimeout()
+    {
+        using var fixture = new Fixture();
+        Assert.True(fixture.Service.TryEnable(out _));
+        File.Delete(fixture.HeartbeatPath);
+        Directory.CreateDirectory(fixture.HeartbeatPath);
+
+        fixture.Sample(1, 99, iterations: 50);
+        Assert.True(fixture.Service.IsEnabled);
+
+        fixture.Sample(1, 99);
+        var status = fixture.Service.GetStatus();
+        Assert.False(status.Enabled);
+        Assert.Equal("control-lost", status.LastDecisionReason);
+        Assert.Contains("five seconds", status.LastError);
         Assert.Equal("schedutil", fixture.Frequency.Governor);
     }
 
@@ -438,6 +608,21 @@ public sealed class CpuSchedulerServiceTests
         public string HeartbeatPath { get; }
 
         public CpuSchedulerService Service { get; }
+
+        /// <summary>Feeds consecutive counter samples to the scheduler at 100 ms intervals.</summary>
+        /// <param name="busy">Busy ticks gained per core.</param>
+        /// <param name="idle">Idle ticks gained per core.</param>
+        /// <param name="runnable">Runnable process count reported with the sample.</param>
+        /// <param name="iterations">Number of samples to feed.</param>
+        public void Sample(long busy, long idle, int runnable = 1, int iterations = 1)
+        {
+            for (var index = 0; index < iterations; index++)
+            {
+                Metrics.Enqueue(busy, idle, runnable);
+                Service.Tick();
+                Clock.Advance(100_000);
+            }
+        }
 
         public void Dispose()
         {

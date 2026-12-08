@@ -87,7 +87,7 @@ public static class CpuSchedulerStateFile
 
         try
         {
-            File.WriteAllText(path, builder.ToString());
+            WriteAtomic(path, builder.ToString());
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -214,6 +214,33 @@ public static class CpuSchedulerStateFile
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // A stale state file only costs one more restore attempt on the next start.
+        }
+    }
+
+    /// <summary>Publishes a complete file by renaming a temporary sibling.</summary>
+    /// <param name="path">Destination path.</param>
+    /// <param name="content">File contents.</param>
+    /// <exception cref="IOException">Thrown when the file cannot be written or published.</exception>
+    /// <exception cref="UnauthorizedAccessException">Thrown when the directory or file is inaccessible.</exception>
+    internal static void WriteAtomic(string path, string content)
+    {
+        var temporaryPath = $"{path}.{Path.GetRandomFileName()}";
+        var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+        try
+        {
+            using (stream)
+            using (var writer = new StreamWriter(stream))
+            {
+                writer.Write(content);
+            }
+
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(temporaryPath);
+            throw;
         }
     }
 
