@@ -18,7 +18,7 @@ Example::
     python3 packaging/build_packages.py \\
         --daemon artifacts/aot/daemon/pcat-manager \\
         --rpcd artifacts/aot/rpcd/pcat \\
-        --version 0.1.0 \\
+        --version 0.2.0 \\
         --out dist
 """
 
@@ -45,6 +45,8 @@ EM_AARCH64 = 183
 
 DAEMON_PATH = "usr/bin/pcat-manager"
 RPDC_PATH = "usr/libexec/rpcd/pcat"
+DAEMON_INSTALL_DIR = "usr/lib/photonicat-manager"
+RPDC_INSTALL_DIR = "usr/lib/photonicat-manager-rpcd"
 INIT_PATH = "etc/init.d/pcat-manager"
 CONFIG_PATH = "etc/pcat-manager.conf"
 CPU_CONFIG_PATH = "etc/pcat-manager-cpu.conf"
@@ -82,9 +84,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     """Parse the command line."""
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--daemon", required=True, type=Path, help="path of the daemon binary")
-    parser.add_argument("--rpcd", type=Path, help="path of the rpcd plugin binary")
-    parser.add_argument("--version", default="0.1.0", help="package version (default: 0.1.0)")
+    parser.add_argument("--daemon", type=Path, help="path of the single file daemon binary")
+    parser.add_argument("--daemon-dir", type=Path, help="path of a self-contained daemon publish directory")
+    parser.add_argument("--rpcd", type=Path, help="path of the single file rpcd plugin binary")
+    parser.add_argument("--rpcd-dir", type=Path, help="path of a self-contained rpcd plugin publish directory")
+    parser.add_argument("--version", default="0.2.0", help="package version (default: 0.2.0)")
     parser.add_argument("--name", default="photonicat-manager", help="package name")
     parser.add_argument("--arch", default="aarch64_generic", help="OpenWrt architecture")
     parser.add_argument("--depends", default="libc", help="comma separated dependencies")
@@ -156,18 +160,55 @@ def check_binary(path: Path, label: str) -> bytes:
     return content
 
 
+def add_publish_directory(payload: list[PackageFile], publish_dir: Path, install_dir: str, entry_name: str, label: str) -> bytes:
+    """Add a self-contained publish directory and return the wrapper script for its entry point.
+
+    The directory is installed below ``install_dir`` and a small shell wrapper is installed at the
+    public path, because a self-contained build needs its runtime files next to the binary.
+    """
+
+    if not publish_dir.is_dir():
+        raise SystemExit(f"{label} publish directory not found: {publish_dir}")
+
+    check_binary(publish_dir / entry_name, label)
+
+    for item in sorted(publish_dir.rglob("*")):
+        if not item.is_file():
+            continue
+
+        relative = item.relative_to(publish_dir).as_posix()
+        mode = 0o755 if item.name == entry_name or ".so" in item.name else 0o644
+        payload.append(PackageFile(f"{install_dir}/{relative}", item.read_bytes(), mode))
+
+    return f'#!/bin/sh\nexec /{install_dir}/{entry_name} "$@"\n'.encode("utf-8")
+
+
 def build_payload(args: argparse.Namespace, skeleton: dict[str, bytes]) -> list[PackageFile]:
     """Assemble the files that go into the data segment."""
 
-    payload = [
-        PackageFile(DAEMON_PATH, check_binary(args.daemon, "daemon"), 0o755),
-        PackageFile(INIT_PATH, skeleton["pcat-manager.init"], 0o755),
-        PackageFile(CONFIG_PATH, skeleton["pcat-manager.conf"], 0o644),
-        PackageFile(CPU_CONFIG_PATH, skeleton["pcat-manager-cpu.conf"], 0o644),
-        PackageFile(RESTORE_PATH, skeleton["pcat-cpu-restore.sh"], 0o755),
-    ]
+    if (args.daemon is None) == (args.daemon_dir is None):
+        raise SystemExit("specify exactly one of --daemon and --daemon-dir")
 
-    if args.rpcd is not None:
+    if args.rpcd is not None and args.rpcd_dir is not None:
+        raise SystemExit("specify at most one of --rpcd and --rpcd-dir")
+
+    payload: list[PackageFile] = []
+
+    if args.daemon_dir is not None:
+        wrapper = add_publish_directory(payload, args.daemon_dir, DAEMON_INSTALL_DIR, "pcat-manager", "daemon")
+        payload.append(PackageFile(DAEMON_PATH, wrapper, 0o755))
+    else:
+        payload.append(PackageFile(DAEMON_PATH, check_binary(args.daemon, "daemon"), 0o755))
+
+    payload.append(PackageFile(INIT_PATH, skeleton["pcat-manager.init"], 0o755))
+    payload.append(PackageFile(CONFIG_PATH, skeleton["pcat-manager.conf"], 0o644))
+    payload.append(PackageFile(CPU_CONFIG_PATH, skeleton["pcat-manager-cpu.conf"], 0o644))
+    payload.append(PackageFile(RESTORE_PATH, skeleton["pcat-cpu-restore.sh"], 0o755))
+
+    if args.rpcd_dir is not None:
+        wrapper = add_publish_directory(payload, args.rpcd_dir, RPDC_INSTALL_DIR, "pcat", "rpcd plugin")
+        payload.append(PackageFile(RPDC_PATH, wrapper, 0o755))
+    elif args.rpcd is not None:
         payload.append(PackageFile(RPDC_PATH, check_binary(args.rpcd, "rpcd plugin"), 0o755))
 
     return payload
