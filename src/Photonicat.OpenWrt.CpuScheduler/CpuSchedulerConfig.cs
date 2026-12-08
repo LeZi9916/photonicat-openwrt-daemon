@@ -86,6 +86,8 @@ public sealed class CpuSchedulerConfig
             TargetUtilization = ReadInt32(keyFile, SchedulerSection, "TargetUtilization", defaults.TargetUtilization, warnings, origin),
             IdleUtilization = ReadInt32(keyFile, SchedulerSection, "IdleUtilization", defaults.IdleUtilization, warnings, origin),
             DownHoldMs = ReadInt32(keyFile, SchedulerSection, "DownHoldMs", defaults.DownHoldMs, warnings, origin),
+            CoreUpHoldMs = ReadInt32(keyFile, SchedulerSection, "CoreUpHoldMs", defaults.CoreUpHoldMs, warnings, origin),
+            CoreDownHoldMs = ReadInt32(keyFile, SchedulerSection, "CoreDownHoldMs", defaults.CoreDownHoldMs, warnings, origin),
             CoreCooldownMs = ReadInt32(keyFile, SchedulerSection, "CoreCooldownMs", defaults.CoreCooldownMs, warnings, origin),
             PredictionHorizonMs = ReadInt32(keyFile, SchedulerSection, "PredictionHorizonMs", defaults.PredictionHorizonMs, warnings, origin),
             EwmaAlpha = ReadDouble(keyFile, SchedulerSection, "EwmaAlpha", defaults.EwmaAlpha, warnings, origin),
@@ -130,6 +132,8 @@ public sealed class CpuSchedulerConfig
         keyFile.SetInteger(SchedulerSection, "TargetUtilization", options.TargetUtilization);
         keyFile.SetInteger(SchedulerSection, "IdleUtilization", options.IdleUtilization);
         keyFile.SetInteger(SchedulerSection, "DownHoldMs", options.DownHoldMs);
+        keyFile.SetInteger(SchedulerSection, "CoreUpHoldMs", options.CoreUpHoldMs);
+        keyFile.SetInteger(SchedulerSection, "CoreDownHoldMs", options.CoreDownHoldMs);
         keyFile.SetInteger(SchedulerSection, "CoreCooldownMs", options.CoreCooldownMs);
         keyFile.SetInteger(SchedulerSection, "PredictionHorizonMs", options.PredictionHorizonMs);
         keyFile.SetString(SchedulerSection, "EwmaAlpha", options.EwmaAlpha.ToString(CultureInfo.InvariantCulture));

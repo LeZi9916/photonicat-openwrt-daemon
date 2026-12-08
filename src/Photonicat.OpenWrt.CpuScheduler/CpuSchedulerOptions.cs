@@ -42,6 +42,12 @@ public sealed record CpuSchedulerOptions
     /// <summary>Gets the time a lower step must stay sufficient before it is taken, in milliseconds.</summary>
     public int DownHoldMs { get; init; } = 2000;
 
+    /// <summary>Gets the time demand must stay high before adding an online core, in milliseconds.</summary>
+    public int CoreUpHoldMs { get; init; } = 500;
+
+    /// <summary>Gets the time demand must stay low before removing an online core, in milliseconds.</summary>
+    public int CoreDownHoldMs { get; init; } = 15000;
+
     /// <summary>Gets the minimum time between two core online or offline changes, in milliseconds.</summary>
     public int CoreCooldownMs { get; init; } = 3000;
 

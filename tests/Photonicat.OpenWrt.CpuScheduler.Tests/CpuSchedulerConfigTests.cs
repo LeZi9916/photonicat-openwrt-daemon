@@ -18,6 +18,8 @@ public sealed class CpuSchedulerConfigTests
         Assert.Empty(config.Warnings);
         Assert.False(config.Options.Enabled);
         Assert.Equal(100, config.Options.SampleIntervalMs);
+        Assert.Equal(500, config.Options.CoreUpHoldMs);
+        Assert.Equal(15000, config.Options.CoreDownHoldMs);
         Assert.Equal("55:1992000;62:1416000;68:1104000;72:816000;76:600000;80:408000", config.Options.ThermalCurve);
         Assert.Equal(KernelThermalMode.Raise, config.Options.KernelThermal);
     }
@@ -37,6 +39,8 @@ public sealed class CpuSchedulerConfigTests
             TargetUtilization=80
             IdleUtilization=15
             DownHoldMs=1500
+            CoreUpHoldMs=800
+            CoreDownHoldMs=20000
             CoreCooldownMs=2500
             PredictionHorizonMs=300
             EwmaAlpha=0.4
@@ -71,6 +75,8 @@ public sealed class CpuSchedulerConfigTests
         Assert.Equal(80, config.Options.TargetUtilization);
         Assert.Equal(15, config.Options.IdleUtilization);
         Assert.Equal(1500, config.Options.DownHoldMs);
+        Assert.Equal(800, config.Options.CoreUpHoldMs);
+        Assert.Equal(20000, config.Options.CoreDownHoldMs);
         Assert.Equal(2500, config.Options.CoreCooldownMs);
         Assert.Equal(300, config.Options.PredictionHorizonMs);
         Assert.Equal(0.4, config.Options.EwmaAlpha);
@@ -96,6 +102,8 @@ public sealed class CpuSchedulerConfigTests
         var text = """
             [Scheduler]
             SampleIntervalMs=fast
+            CoreUpHoldMs=fast
+            CoreDownHoldMs=2147483648
             EwmaAlpha=slow
             SkipInefficientFrequencies=maybe
 
@@ -105,12 +113,16 @@ public sealed class CpuSchedulerConfigTests
 
         var config = CpuSchedulerConfig.FromKeyFile(KeyFile.Parse(text), "/etc/pcat-manager-cpu.conf");
 
-        Assert.Equal(4, config.Warnings.Count);
+        Assert.Equal(6, config.Warnings.Count);
         Assert.Equal(100, config.Options.SampleIntervalMs);
+        Assert.Equal(500, config.Options.CoreUpHoldMs);
+        Assert.Equal(15000, config.Options.CoreDownHoldMs);
         Assert.Equal(0.5, config.Options.EwmaAlpha);
         Assert.True(config.Options.SkipInefficientFrequencies);
         Assert.Equal(KernelThermalMode.Raise, config.Options.KernelThermal);
         Assert.Contains(config.Warnings, warning => warning.Contains("SampleIntervalMs", StringComparison.Ordinal));
+        Assert.Contains(config.Warnings, warning => warning.Contains("CoreUpHoldMs", StringComparison.Ordinal));
+        Assert.Contains(config.Warnings, warning => warning.Contains("CoreDownHoldMs", StringComparison.Ordinal));
         Assert.Contains(config.Warnings, warning => warning.Contains("/etc/pcat-manager-cpu.conf", StringComparison.Ordinal));
     }
 
@@ -125,6 +137,8 @@ public sealed class CpuSchedulerConfigTests
             MinOnlineCores = 2,
             MaxOnlineCores = 3,
             AllowCpu0Offline = true,
+            CoreUpHoldMs = 0,
+            CoreDownHoldMs = 60000,
             EwmaAlpha = 0.4,
             TrendBeta = 0.3,
             ThermalCurve = "60:1416000;70:816000",

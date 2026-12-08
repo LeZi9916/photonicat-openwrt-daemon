@@ -68,6 +68,8 @@ public static class CpuSchedulerOptionsValidator
         var targetUtilization = Clamp(notes, "TargetUtilization", candidate.TargetUtilization, 30, 95);
         var idleUtilization = Clamp(notes, "IdleUtilization", candidate.IdleUtilization, 1, targetUtilization - 5);
         var downHold = Clamp(notes, "DownHoldMs", candidate.DownHoldMs, 0, 60000);
+        var coreUpHold = Clamp(notes, "CoreUpHoldMs", candidate.CoreUpHoldMs, 0, 60000);
+        var coreDownHold = Clamp(notes, "CoreDownHoldMs", candidate.CoreDownHoldMs, 0, 60000);
         var coreCooldown = Clamp(notes, "CoreCooldownMs", candidate.CoreCooldownMs, 0, 60000);
         var predictionHorizon = Clamp(notes, "PredictionHorizonMs", candidate.PredictionHorizonMs, 0, 5000);
         var spikeThreshold = Clamp(notes, "SpikeThreshold", candidate.SpikeThreshold, 0, 100);
@@ -152,6 +154,8 @@ public static class CpuSchedulerOptionsValidator
             TargetUtilization = targetUtilization,
             IdleUtilization = idleUtilization,
             DownHoldMs = downHold,
+            CoreUpHoldMs = coreUpHold,
+            CoreDownHoldMs = coreDownHold,
             CoreCooldownMs = coreCooldown,
             PredictionHorizonMs = predictionHorizon,
             SpikeThreshold = spikeThreshold,

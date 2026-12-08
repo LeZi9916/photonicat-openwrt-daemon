@@ -46,6 +46,40 @@ public sealed class CpuSchedulerOptionsValidatorTests
         Assert.NotEmpty(warnings);
     }
 
+    /// <summary>Verifies the hold limits and the warnings for each clamped value.</summary>
+    /// <param name="hold">Candidate hold time in milliseconds.</param>
+    /// <param name="expected">Expected normalized hold time in milliseconds.</param>
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(0, 0)]
+    [InlineData(60000, 60000)]
+    [InlineData(60001, 60000)]
+    public void TryNormalize_CoreHoldTimes_ClampToTheInclusiveRange(int hold, int expected)
+    {
+        var candidate = new CpuSchedulerOptions
+        {
+            CoreUpHoldMs = hold,
+            CoreDownHoldMs = hold,
+        };
+
+        Assert.True(CpuSchedulerOptionsValidator.TryNormalize(candidate, s_capabilities, s_thermal, out var normalized, out var warnings, out var error));
+
+        Assert.Null(error);
+        Assert.Equal(expected, normalized.CoreUpHoldMs);
+        Assert.Equal(expected, normalized.CoreDownHoldMs);
+
+        if (hold == expected)
+        {
+            Assert.Empty(warnings);
+        }
+        else
+        {
+            Assert.Equal(
+                [$"CoreUpHoldMs was clamped from {hold} to {expected}", $"CoreDownHoldMs was clamped from {hold} to {expected}"],
+                warnings);
+        }
+    }
+
     [Fact]
     public void TryNormalize_InvertedFrequencyRange_IsRejected()
     {
