@@ -4,7 +4,13 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>pcat-manager</AssemblyName>
     <PublishAot>true</PublishAot>
+    <Version Condition="'$(PcatDaemonVersion)' == ''">0.2.0</Version>
+    <Version Condition="'$(PcatDaemonVersion)' != ''">$(PcatDaemonVersion)</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Photonicat.OpenWrt.Daemon.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Photonicat.OpenWrt.Config\Photonicat.OpenWrt.Config.csproj" />

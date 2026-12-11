@@ -12,6 +12,15 @@ public sealed class DaemonOptions
     public bool Daemonize { get; private set; }
 
     /// <summary>
+    /// Gets a value indicating whether the process should print its version and stop.
+    /// </summary>
+    /// <remarks>
+    /// The daemon answers this before it loads the configuration, takes the instance lock, opens a log
+    /// or detaches, so the answer never depends on the state of the device.
+    /// </remarks>
+    public bool ShowVersion { get; private set; }
+
+    /// <summary>
     /// Gets a value indicating whether the compatibility flag of the baseline was passed.
     /// </summary>
     /// <remarks>
@@ -43,6 +52,10 @@ public sealed class DaemonOptions
 
                 case "--distro":
                     options.Distro = true;
+                    break;
+
+                case "--version":
+                    options.ShowVersion = true;
                     break;
 
                 default:

@@ -88,6 +88,13 @@ counters. The previous implementation could inflate both measured and predicted 
 online. With spare online capacity, a single hotspot primarily affects the shared frequency. See
 [cpu-scheduler.md](cpu-scheduler.md) for thresholds and the field workload that exposed the change.
 
+On Linux, the daemon now takes an exclusive runtime lock before it opens the PMU or changes the
+socket or scheduler state. Starting a second copy while the init service is running returns a
+nonzero status. `pcat-manager --version` prints the version and exits without starting the daemon.
+Previously, the unknown version flag fell through to normal startup and could disrupt the running
+service. This protection applies to binaries that use the runtime lock, so stop older versions
+through the init script before upgrading.
+
 ## Reproducing the differences
 
 - Unit tests pin the changed and the kept behaviour; `dotnet test --solution Photonicat.OpenWrt.sln`

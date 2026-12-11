@@ -14,13 +14,29 @@ namespace Photonicat.OpenWrt.Daemon;
 public static class Program
 {
     /// <summary>
-    /// Starts the daemon.
+    /// Starts the daemon, or answers <c>--version</c> without touching the device state.
     /// </summary>
     /// <param name="args">Command line arguments.</param>
     /// <returns>Zero on success, one on failure.</returns>
     public static async Task<int> Main(string[] args)
     {
         var options = DaemonOptions.Parse(args);
+
+        if (options.ShowVersion)
+        {
+            Console.Out.WriteLine(DaemonVersion.VersionText);
+            return 0;
+        }
+
+        // The lock is taken before anything is loaded, logged or detached, so a second start cannot
+        // reach the configuration, the control socket or the CPU scheduler of the running instance.
+        if (DaemonInstanceLock.TryAcquire(DaemonInstanceLock.DefaultPath, out var lockError) is not { } instanceLock)
+        {
+            Console.Error.WriteLine(lockError);
+            return 1;
+        }
+
+        using var instanceLockScope = instanceLock;
 
         MainConfig mainConfig;
 

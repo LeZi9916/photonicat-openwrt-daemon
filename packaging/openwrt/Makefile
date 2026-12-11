@@ -118,6 +118,8 @@ endef
 # directories all end up there, so `make clean` removes every generated file and a build never
 # writes into the source tree. The NuGet package cache stays in the build user's home directory,
 # like for any other .NET build; set NUGET_PACKAGES to move it.
+# Only the daemon carries the package version, so --version reports the version of the package that
+# ships it. The rpcd plugin keeps its own default.
 define Build/Compile
 	$(if $(filter arm64 arm x86 x64 ppc64le riscv64,$(PCAT_DOTNET_ARCH)),,\
 		echo "ERROR: no .NET NativeAOT runtime for ARCH_PACKAGES=$(ARCH_PACKAGES)"; false)
@@ -125,6 +127,7 @@ define Build/Compile
 	PCAT_CROSS_GCC=$(TARGET_CROSS)gcc \
 	dotnet publish $(PCAT_DAEMON_PROJECT) \
 		$(PCAT_DOTNET_FLAGS) \
+		-p:PcatDaemonVersion=$(PKG_VERSION) \
 		--artifacts-path $(PCAT_PUBLISH_DIR)/daemon-artifacts \
 		--output $(PCAT_DAEMON_OUT)
 	PCAT_CROSS_GCC=$(TARGET_CROSS)gcc \
