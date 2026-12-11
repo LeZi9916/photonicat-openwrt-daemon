@@ -22,6 +22,20 @@ public sealed class CpuPolicyEngineTests
     /// <summary>Allowed settings that can be used at any actual online core count.</summary>
     private static readonly IReadOnlyList<int> s_frequencies = [408000, 1008000, 1416000, 1992000];
 
+    /// <summary>Steps of the device, whose efficiency knee is 816 MHz rather than the maximum.</summary>
+    private static readonly IReadOnlyList<PolicyCandidate> s_deviceLadder =
+    [
+        new PolicyCandidate(408000, 1),
+        new PolicyCandidate(816000, 1),
+        new PolicyCandidate(816000, 2),
+        new PolicyCandidate(816000, 3),
+        new PolicyCandidate(816000, 4),
+        new PolicyCandidate(1416000, 4),
+    ];
+
+    /// <summary>Device settings that remain after the inefficient steps are skipped.</summary>
+    private static readonly IReadOnlyList<int> s_deviceFrequencies = [408000, 816000, 1416000];
+
     /// <summary>An empty ladder and unavailable frequencies leave an in-range state alone.</summary>
     [Fact]
     public void Decide_WithoutCandidates_KeepsCurrentState()
@@ -90,7 +104,8 @@ public sealed class CpuPolicyEngineTests
 
         var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(1500) });
 
-        Assert.Equal(new PolicyDecision(1992000, 4, "core-up", true), decision);
+        // The prediction is far above the measured rate and must not size the increase.
+        Assert.Equal(new PolicyDecision(1992000, 2, "core-up", true), decision);
     }
 
     /// <summary>A slow frequency ramp does not contribute time toward a measured core-up hold.</summary>
@@ -109,9 +124,9 @@ public sealed class CpuPolicyEngineTests
         Assert.Equal(2, engine.Decide(context with { Now = TimeSpan.FromMilliseconds(2500) }).OnlineCores);
     }
 
-    /// <summary>A confirmed overload uses the first ladder step that can serve the forecast within the hard bounds.</summary>
+    /// <summary>A confirmed overload sizes the increase by ceiling the measured rate at one core's capacity.</summary>
     [Fact]
-    public void Decide_ConfirmedCoreUp_UsesTheLadderToSizeTheIncrease()
+    public void Decide_ConfirmedCoreUp_SizesTheIncreaseByCeilingAtMaximumCapacity()
     {
         var engine = new CpuPolicyEngine();
         var context = Context(1416000, 1, predicted: 2050000, measured: 1300000) with { MaxFrequencyKHz = 1416000 };
@@ -396,6 +411,284 @@ public sealed class CpuPolicyEngineTests
         Assert.Equal(new PolicyDecision(1008000, 1, "downgrade", true), sustainedQuiet);
     }
 
+    /// <summary>The window rate replaces the instantaneous rate in the core-up threshold.</summary>
+    [Fact]
+    public void Decide_WindowWorkRate_ReplacesTheInstantaneousRateForTheCoreUpThreshold()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 1000, measured: 1600000) with { WindowWorkRateKHz = 800000 };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+        Assert.Equal(1, engine.Decide(context with { Now = TimeSpan.FromSeconds(1) }).OnlineCores);
+    }
+
+    /// <summary>A measured overload sizes the increase by ceiling the rate at one core's capacity.</summary>
+    [Fact]
+    public void Decide_WindowWorkRate_SizesTheIncreaseByCeilingAtMaximumCapacity()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 0, measured: 1000) with { WindowWorkRateKHz = 3000000 };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1992000, 3, "core-up", true), decision);
+    }
+
+    /// <summary>A large prediction never decides how many cores a measured overload adds.</summary>
+    [Fact]
+    public void Decide_CoreUp_IgnoresThePredictionForSizing()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 6000000, measured: 1000) with { WindowWorkRateKHz = 1600000 };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1992000, 2, "core-up", true), decision);
+    }
+
+    /// <summary>A hot single core adds exactly one core.</summary>
+    [Fact]
+    public void Decide_HotCoreAtOneCore_AddsExactlyOneCore()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 1, predicted: 0, measured: 200000) with { HotCore = true };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1416000, 2, "core-up", true), decision);
+    }
+
+    /// <summary>A hot core with two cores online does not justify a third core.</summary>
+    [Fact]
+    public void Decide_HotCoreAtTwoCores_DoesNotAddAThirdCore()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 2, predicted: 0, measured: 200000) with { HotCore = true };
+
+        Assert.Equal(2, engine.Decide(context).OnlineCores);
+        Assert.Equal(2, engine.Decide(context with { Now = TimeSpan.FromSeconds(5) }).OnlineCores);
+    }
+
+    /// <summary>A hot core at two cores blocks the removal of a core even when demand is low.</summary>
+    [Fact]
+    public void Decide_HotCoreAtTwoCores_BlocksCoreDown()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 2, predicted: 1000, measured: 1000) with
+        {
+            HotCore = true,
+            MaxOnlineCores = 2,
+        };
+
+        engine.Decide(context);
+
+        Assert.Equal(2, engine.Decide(context with { Now = TimeSpan.FromSeconds(30) }).OnlineCores);
+    }
+
+    /// <summary>A hot core does not block core-down above two cores once the frequency is hot safe.</summary>
+    [Fact]
+    public void Decide_HotCoreAboveTwoCores_ShrinksAtAHotSafeFrequency()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(408000, 3, predicted: 1000, measured: 1000) with
+        {
+            HotCore = true,
+            HottestWorkRateKHz = 500000,
+        };
+
+        // 408 MHz cannot keep the busiest core inside the target utilization, so it rises first.
+        Assert.Equal(new PolicyDecision(1008000, 3, "escalate", true), engine.Decide(context));
+        Assert.False(engine.Decide(context with { CurrentFrequencyKHz = 1008000, Now = TimeSpan.FromMilliseconds(14999) }).Changed);
+
+        var decision = engine.Decide(context with { CurrentFrequencyKHz = 1008000, Now = TimeSpan.FromSeconds(15) });
+
+        // 500 MHz of hot-core work still fits 75 % of one core at 1008 MHz.
+        Assert.Equal(new PolicyDecision(1008000, 2, "core-down", true), decision);
+    }
+
+    /// <summary>An absurdly large rate saturates the core count instead of overflowing the cast.</summary>
+    [Fact]
+    public void Decide_HugeMeasuredOverload_SaturatesTheCoreCountInsteadOfOverflowing()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 0, measured: 1e300) with { WindowWorkRateKHz = 1e300 };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1992000, 4, "core-up", true), decision);
+    }
+
+    /// <summary>A core-up keeps the observed frequency only when it already serves the new core count.</summary>
+    [Fact]
+    public void Decide_CoreUp_RaisesTheFrequencyToServeTheNewCoreCount()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(408000, 1, predicted: 0, measured: 900000) with { HotCore = true };
+
+        engine.Decide(context);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1008000, 2, "core-up", true), decision);
+    }
+
+    /// <summary>The hot core rate raises the frequency shared by the new core count.</summary>
+    [Fact]
+    public void Decide_CoreUp_LetsTheHotCoreRaiseTheSharedFrequency()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(408000, 1, predicted: 0, measured: 600000) with
+        {
+            HotCore = true,
+            HottestWorkRateKHz = 1416000,
+        };
+
+        engine.Decide(context);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        // The busiest core must fit the target utilization of one core, so 1416 MHz is not enough.
+        Assert.Equal(new PolicyDecision(1992000, 2, "core-up", true), decision);
+    }
+
+    /// <summary>A sustained queue at two cores adds exactly one core.</summary>
+    [Fact]
+    public void Decide_QueueAtTwoCores_AddsExactlyOneCore()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 2, predicted: 0, measured: 100000) with { SaturatedAndQueued = true };
+
+        Assert.Equal(2, engine.Decide(context).OnlineCores);
+
+        var decision = engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) });
+
+        Assert.Equal(new PolicyDecision(1416000, 3, "core-up", true), decision);
+    }
+
+    /// <summary>Without a complete window the instantaneous rate still raises the frequency at once.</summary>
+    [Fact]
+    public void Decide_IncompleteWindow_EscalatesImmediatelyFromTheInstantaneousRate()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(408000, 1, predicted: 0, measured: 900000) with { LoadWindowReady = false };
+
+        var decision = engine.Decide(context);
+
+        Assert.Equal(new PolicyDecision(1416000, 1, "escalate", true), decision);
+    }
+
+    /// <summary>The hot core rate is available before the window completes and raises the frequency.</summary>
+    [Fact]
+    public void Decide_IncompleteWindow_UsesTheHotCoreRateForTheEscalation()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(408000, 1, predicted: 0, measured: 100000) with
+        {
+            LoadWindowReady = false,
+            HottestWorkRateKHz = 900000,
+        };
+
+        var decision = engine.Decide(context);
+
+        Assert.Equal(new PolicyDecision(1416000, 1, "escalate", true), decision);
+    }
+
+    /// <summary>An incomplete window never lowers the frequency and discards the armed hold.</summary>
+    [Fact]
+    public void Decide_IncompleteWindow_NeverLowersTheFrequencyAndDiscardsTheHold()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 1, predicted: 1000, measured: 1000);
+
+        Assert.False(engine.Decide(context).Changed);
+        Assert.False(engine.Decide(context with { Now = TimeSpan.FromMilliseconds(1999) }).Changed);
+
+        var incomplete = engine.Decide(context with { LoadWindowReady = false, Now = TimeSpan.FromSeconds(2) });
+
+        Assert.Equal(new PolicyDecision(1416000, 1, "hold", false), incomplete);
+        Assert.False(engine.Decide(context with { Now = TimeSpan.FromSeconds(3) }).Changed);
+        Assert.Equal(
+            new PolicyDecision(1008000, 1, "downgrade", true),
+            engine.Decide(context with { Now = TimeSpan.FromSeconds(5) }));
+    }
+
+    /// <summary>An incomplete window suspends core changes even for a large measured overload.</summary>
+    [Fact]
+    public void Decide_IncompleteWindow_SuspendsCoreChanges()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 0, measured: 3000000) with
+        {
+            LoadWindowReady = false,
+            WindowWorkRateKHz = 3000000,
+        };
+
+        Assert.Equal(1, engine.Decide(context).OnlineCores);
+        Assert.Equal(1, engine.Decide(context with { Now = TimeSpan.FromSeconds(1) }).OnlineCores);
+    }
+
+    /// <summary>A complete window after an incomplete one must build a fresh core-up hold.</summary>
+    [Fact]
+    public void Decide_CompleteWindowAfterAnIncompleteOne_RequiresAFreshCoreUpHold()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1992000, 1, predicted: 0, measured: 3000000) with { WindowWorkRateKHz = 3000000 };
+
+        engine.Decide(context);
+        engine.Decide(context with { LoadWindowReady = false, Now = TimeSpan.FromMilliseconds(400) });
+
+        Assert.Equal(1, engine.Decide(context with { Now = TimeSpan.FromMilliseconds(500) }).OnlineCores);
+        Assert.Equal(3, engine.Decide(context with { Now = TimeSpan.FromMilliseconds(1000) }).OnlineCores);
+    }
+
+    /// <summary>An unusable window rate invalidates the decision instead of sizing a change.</summary>
+    [Fact]
+    public void Decide_InvalidWindowWorkRate_TreatsTheMetricsAsInvalid()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = Context(1416000, 4, predicted: 1000, measured: 1000) with { WindowWorkRateKHz = double.NaN };
+
+        var decision = engine.Decide(context);
+
+        Assert.Equal(new PolicyDecision(1416000, 4, "invalid-metrics", false), decision);
+    }
+
+    /// <summary>The hot core keeps the shared frequency that the aggregate alone would lower.</summary>
+    [Fact]
+    public void Decide_HotCore_KeepsTheSharedFrequencyForASingleBusyCore()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = DeviceContext(1416000, 3, measured: 1416000) with
+        {
+            WindowWorkRateKHz = 1416000,
+            HottestWorkRateKHz = 1416000,
+        };
+
+        var decision = engine.Decide(context);
+
+        Assert.Equal(1416000, decision.FrequencyKHz);
+        Assert.Equal(3, decision.OnlineCores);
+    }
+
+    /// <summary>Without a hot core the same aggregate demand is served at the 816 MHz knee.</summary>
+    [Fact]
+    public void Decide_WithoutAHotCore_DropsTheSharedFrequencyToTheAggregateKnee()
+    {
+        var engine = new CpuPolicyEngine();
+        var context = DeviceContext(1416000, 3, measured: 1416000) with { WindowWorkRateKHz = 1416000 };
+
+        Assert.Equal(1416000, engine.Decide(context with { Now = TimeSpan.FromSeconds(3) }).FrequencyKHz);
+        Assert.Equal(816000, engine.Decide(context with { Now = TimeSpan.FromSeconds(5) }).FrequencyKHz);
+    }
+
     /// <summary>Builds a scheduler context with the RK3568 knee and representative allowable frequency steps.</summary>
     /// <param name="frequency">Observed frequency in kilohertz.</param>
     /// <param name="cores">Observed number of cores.</param>
@@ -422,6 +715,34 @@ public sealed class CpuPolicyEngineTests
             MinFrequencyKHz = 408000,
             MaxFrequencyKHz = 1992000,
             KneeFrequencyKHz = 1416000,
+        };
+    }
+
+    /// <summary>Builds a context with the device ladder, whose efficiency knee is 816 MHz.</summary>
+    /// <param name="frequency">Observed frequency in kilohertz.</param>
+    /// <param name="cores">Observed number of cores.</param>
+    /// <param name="measured">Measured work in kilohertz.</param>
+    /// <returns>The test context.</returns>
+    private static PolicyContext DeviceContext(int frequency, int cores, double measured)
+    {
+        return new PolicyContext(
+            s_deviceLadder,
+            frequency,
+            cores,
+            0,
+            measured,
+            0.75,
+            0.10,
+            TimeSpan.FromSeconds(2),
+            TimeSpan.Zero,
+            false,
+            TimeSpan.Zero)
+        {
+            AllowedFrequenciesKHz = s_deviceFrequencies,
+            MaxOnlineCores = 4,
+            MinFrequencyKHz = 408000,
+            MaxFrequencyKHz = 1416000,
+            KneeFrequencyKHz = 816000,
         };
     }
 }

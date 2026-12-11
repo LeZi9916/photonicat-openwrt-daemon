@@ -82,6 +82,12 @@ at runtime. Thermal and configured limits still apply promptly. See the [field o
 verification plan](cpu-hotplug-optimization.md) for the planned comparison under healthy `userspace`
 control.
 
+On the optional scheduler, the `measured-work-rate-khz` field now reports only work from CPU time
+counters. The previous implementation could inflate both measured and predicted work when a single
+`procs_running` snapshot showed a surplus. A sustained single-core hotspot can bring one spare core
+online. With spare online capacity, a single hotspot primarily affects the shared frequency. See
+[cpu-scheduler.md](cpu-scheduler.md) for thresholds and the field workload that exposed the change.
+
 ## Reproducing the differences
 
 - Unit tests pin the changed and the kept behaviour; `dotnet test --solution Photonicat.OpenWrt.sln`

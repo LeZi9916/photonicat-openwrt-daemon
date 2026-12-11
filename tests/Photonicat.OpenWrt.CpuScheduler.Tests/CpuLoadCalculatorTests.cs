@@ -58,6 +58,19 @@ public sealed class CpuLoadCalculatorTests
         Assert.Equal(0.0, snapshot.WorkRateKHz);
     }
 
+    /// <summary>Discards a time interval whose idle counter went backwards while total time still advanced.</summary>
+    [Fact]
+    public void Update_IdleCounterReset_ReportsNoDelta()
+    {
+        var calculator = new CpuLoadCalculator();
+        calculator.Update(Sample(20, 80), [0], 1000000);
+
+        var snapshot = calculator.Update(Sample(40, 75), [0], 1000000);
+
+        Assert.False(snapshot.HasDelta);
+        Assert.Equal(0.0, snapshot.WorkRateKHz);
+    }
+
     [Fact]
     public void Reset_ForgetsThePreviousReading()
     {

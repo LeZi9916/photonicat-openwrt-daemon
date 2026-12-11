@@ -26,8 +26,11 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     /// <summary>Default path of the file the watchdog watches.</summary>
     public const string DefaultHeartbeatPath = "/tmp/pcat-cpu-scheduler.heartbeat";
 
-    /// <summary>Utilization of a core above which it counts as saturated.</summary>
+    /// <summary>Window utilization required to corroborate a runnable surplus.</summary>
     private const double SaturationThreshold = 0.95;
+
+    /// <summary>Window utilization at which one online core can benefit from spare capacity.</summary>
+    private const double HotCoreThreshold = 0.90;
 
     private readonly ICpuFrequencyControl _frequency;
     private readonly IThermalControl _thermal;
@@ -39,6 +42,13 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
     private readonly string _heartbeatPath;
     private readonly object _sync = new();
     private readonly CpuLoadCalculator _load = new();
+
+    /// <summary>Recent contiguous load observations for decisions that need confirmation.</summary>
+    private readonly CpuLoadWindow _loadWindow = new();
+
+    /// <summary>The frequency and topology bounds associated with the load observations.</summary>
+    private (int MinFrequency, int MaxFrequency, int MinCores, int MaxCores, bool Emergency)? _loadWindowLimits;
+
     private readonly CpuPolicyEngine _engine = new();
     private static readonly TimeSpan s_writeRetryInterval = TimeSpan.FromSeconds(1);
     private const int MaxFrequencyWriteFailures = 3;
@@ -359,6 +369,8 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             }
 
             _load.Reset();
+            _loadWindow.Reset();
+            _loadWindowLimits = null;
             _engine.Reset();
             _coreWriteRetries.Clear();
             _observedCpus = _frequency.ReadOnlineCpus();
@@ -531,6 +543,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
                 _lastError = exception.Message;
                 _lastLoadSample = null;
                 _load.Reset();
+                _loadWindow.Reset();
                 _predictor?.Reset();
                 _engine.ResetPending();
                 _logger.LogWarning("The CPU scheduler iteration failed: {Message}", exception.Message);
@@ -592,26 +605,46 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             _lastError = "the CPU scheduler has no temperature reading";
         }
 
+        var (ladder, frequencies, knee, minCores, maxCores) = BuildLadder(options);
+        var limits = (frequencies[0], frequencies[^1], minCores, maxCores, _thermalLimit.Emergency);
+        var limitsChanged = _loadWindowLimits != limits;
+        _loadWindowLimits = limits;
+
+        var previousSample = _lastLoadSample;
         var load = SampleLoad(online, currentFrequency, options, now);
-        var queued = load is { HasDelta: true } && load.RunningProcesses > online.Count &&
-            load.CpuUtilization.Any(value => value >= SaturationThreshold);
+        var metricsValid = load is { HasDelta: true } && (!options.ThermalEnabled || _temperatureAvailable);
+        var window = default(CpuLoadWindowSnapshot);
+
+        if (!metricsValid || limitsChanged || previousSample is not { } previous || now <= previous)
+        {
+            _loadWindow.Reset();
+            _predictor?.Reset();
+        }
+        else
+        {
+            window = _loadWindow.Observe(load!, currentFrequency, now - previous);
+        }
+
         var work = load?.WorkRateKHz ?? 0.0;
         _lastUtilization = load?.CpuUtilization ?? [];
-        _measuredWorkRateKHz = queued
-            ? Math.Max(work, (double)Math.Min(load!.RunningProcesses, _capabilities.PresentCpus.Count) * currentFrequency)
-            : work;
-        _predictedWorkRateKHz = _measuredWorkRateKHz;
+        _measuredWorkRateKHz = work;
+        _predictedWorkRateKHz = work;
 
-        if (load is { HasDelta: true } && _predictor is not null)
+        if (metricsValid && _predictor is not null)
         {
-            _predictor.Update(_measuredWorkRateKHz);
+            _predictor.Update(work);
             var horizon = Math.Max(1, (int)Math.Round(options.PredictionHorizonMs / (double)options.SampleIntervalMs));
             _predictedWorkRateKHz = _predictor.Predict(horizon);
         }
 
-        var (ladder, frequencies, knee, minCores, maxCores) = BuildLadder(options);
         var targetUtilization = options.TargetUtilization / 100.0;
-        var capacity = (double)Math.Max(1, currentFrequency) * Math.Max(1, online.Count);
+        var queued = window.IsReady && window.HasPersistentQueue &&
+            window.HottestUtilization >= SaturationThreshold && window.AverageUtilization >= targetUtilization;
+        var spikeThreshold = Math.Min(100, options.TargetUtilization + options.SpikeThreshold) / 100.0;
+        var spike = window.IsReady && window.HottestUtilization >= spikeThreshold;
+        var hottestWork = window.IsReady
+            ? window.HottestWorkRateKHz
+            : _lastUtilization.DefaultIfEmpty().Max() * currentFrequency;
         var decision = _engine.Decide(new PolicyContext(
             ladder,
             currentFrequency,
@@ -622,7 +655,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             options.IdleUtilization / 100.0,
             TimeSpan.FromMilliseconds(options.DownHoldMs),
             TimeSpan.FromMilliseconds(options.CoreCooldownMs),
-            _measuredWorkRateKHz / capacity > targetUtilization + (options.SpikeThreshold / 100.0),
+            spike,
             now)
         {
             AllowedFrequenciesKHz = frequencies,
@@ -632,7 +665,11 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
             MinOnlineCores = minCores,
             MaxOnlineCores = maxCores,
             ThermalEmergency = _thermalLimit.Emergency,
-            MetricsValid = load is { HasDelta: true } && (!options.ThermalEnabled || _temperatureAvailable),
+            MetricsValid = metricsValid,
+            LoadWindowReady = window.IsReady,
+            WindowWorkRateKHz = window.IsReady ? window.WorkRateKHz : null,
+            HottestWorkRateKHz = hottestWork,
+            HotCore = window.IsReady && window.HottestUtilization >= HotCoreThreshold,
             SaturatedAndQueued = queued,
             CoreUpHold = TimeSpan.FromMilliseconds(options.CoreUpHoldMs),
             CoreDownHold = TimeSpan.FromMilliseconds(options.CoreDownHoldMs),
@@ -824,6 +861,7 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         _lastUtilization = [];
         _lastLoadSample = null;
         _load.Reset();
+        _loadWindow.Reset();
         _predictor?.Reset();
         _engine.ObserveCoreChange(now);
     }
@@ -1328,6 +1366,9 @@ public sealed class CpuSchedulerService : ICpuScheduler, IAsyncDisposable
         }
 
         _predictor = new LoadPredictor(options.EwmaAlpha, options.TrendBeta);
+        _load.Reset();
+        _loadWindow.Reset();
+        _lastLoadSample = null;
         _thermalGovernor = BuildThermalGovernor(options);
         var now = _timeProvider.GetElapsedTime(_startTimestamp);
         _lastThermalRead = now - TimeSpan.FromMilliseconds(options.ThermalIntervalMs);

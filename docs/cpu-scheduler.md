@@ -26,54 +26,61 @@ offers `step_wise` and `power_allocator`) and `cdev0_trip_point` is read-only, s
 kernel thermal throttling" is implemented by raising the passive trips instead of unbinding the
 cooling device.
 
-## Why 1416 MHz is the sweet spot
+## How the device determines the efficiency knee
 
-The Photonicat v1 reports one frequency domain for all four Cortex-A55 cores, so the frequency is
-shared and only the core count can be changed per core. The supply voltages the device actually
-applies (read from `/sys/kernel/debug/opp/cpu0/opp:*/supply-0/u_volt_target`) are:
+The Photonicat v1 has one frequency domain for its four Cortex-A55 cores. All online cores
+therefore share a frequency. The scheduler reads the operating points from
+`/sys/kernel/debug/opp/cpu0/opp:*/supply-0/u_volt_target`. It uses the highest frequency at the
+lowest reported voltage as the efficiency knee.
 
-| Frequency | Voltage | V² | Energy per instruction | Throughput |
-|---|---|---|---|---|
-| 408 – 1416 MHz | 900 mV | 0.810 | baseline | up to 1416 MHz |
-| 1608 MHz | 975 mV | 0.951 | +17.4 % | +13.6 % |
-| 1800 MHz | 1050 mV | 1.103 | +36.1 % | +27.1 % |
-| 1992 MHz | 1150 mV | 1.323 | +63.3 % | +40.7 % |
+| Frequency | Earlier device observation | OpenWrt 6.12.119 field observation |
+|---|---:|---:|
+| 408, 600 and 816 MHz | 900 mV | 850 mV |
+| 1104 MHz | 900 mV | 900 mV |
+| 1416 MHz | 900 mV | 1025 mV |
+| 1608 MHz | 975 mV | 1100 mV |
+| 1800 MHz | 1050 mV | 1150 mV |
+| 1992 MHz | 1150 mV | 1150 mV |
 
-Energy per instruction grows with the square of the voltage, so the highest frequency that still
-runs at the lowest voltage is the efficiency knee: **1416 MHz**. Every step above it costs more
-energy per instruction than it returns in throughput, which is why `SkipInefficientFrequencies=1`
-keeps only the lowest frequency, the knee and the maximum. With the default limits the candidate
-set is therefore `{408000, 1416000, 1992000}` kHz.
-
-The voltage table is read at run time, so a board with a different table is handled without a code
-change; `VoltageTableMicrovolts` overrides it and `docs/platform-support.md` lists what was verified.
+The earlier table produces a knee of 1416 MHz. The field device produces a knee of 816 MHz and,
+with its configured 1416 MHz maximum and `SkipInefficientFrequencies=1`, runs at one of 408, 816
+or 1416 MHz. The scheduler derives these points from the observed voltage table and the current
+frequency bounds. `VoltageTableMicrovolts` can override reported voltages.
 
 ## Control loop
 
 Every `SampleIntervalMs` the scheduler checks the active governor and restore point, reads the online
-CPU mask and derives the workload from `/proc/stat`. The sum of each online CPU's busy fraction
-multiplied by the observed frequency gives the measured work rate. Double exponential smoothing
-projects demand `PredictionHorizonMs` ahead. If any core is at least 95% busy and more tasks are
-runnable than cores are online, the scheduler also accounts for the queued work. It evaluates
-thermal limits every `ThermalIntervalMs`.
+CPU mask and derives the workload from `/proc/stat`. It multiplies each online CPU's busy fraction
+by the frequency observed for the interval, then sums the results to get the measured work rate.
+Double exponential smoothing projects that measured work `PredictionHorizonMs` ahead. The status
+reports the latest utilization and measured work without a runnable-count adjustment.
 
-Frequency decisions use the allowed operating points at the current online core count. Raising the
-frequency can respond to a single load sample. Lowering it requires a sufficient lower frequency
-for `DownHoldMs`. Effective frequency and core-count bounds are applied independently, so frequency
-drift alone can never bypass the core hold or cooldown.
+For decisions that need sustained evidence, the scheduler uses the most recent consecutive
+intervals covering at least 250 ms. It weights each interval by its duration, including the work
+and utilization of each interval's busiest core. This follows a hotspot as it migrates. The wider
+window reduces quantization from the exported `/proc/stat` time units, which are distinct from the
+kernel's `CONFIG_HZ`. The scheduler evaluates thermal limits every `ThermalIntervalMs`.
 
-- **Online.** When the measured work rate exceeds the current core count's capacity at the
-  highest allowed frequency, or a core is saturated with work queued, wait for `CoreUpHoldMs` of
-  continuous evidence. Then choose the cheapest eligible step that adds cores and serves demand
-  from the efficiency ladder.
+Frequency decisions account for the aggregate work at the current core count and the work of the
+busiest core. A valid sample can raise the frequency while the window fills. Lowering it requires a
+complete window and a lower sufficient frequency held for `DownHoldMs`.
+
+- **Online.** Excess aggregate work at the highest allowed frequency can start a `CoreUpHoldMs`
+  window. The scheduler can also expand when the busiest core averages at least 95% busy, average
+  utilization across online cores reaches `TargetUtilization`, and runnable tasks exceed online
+  capacity for at least two thirds of the observation window after allowing for the sampling
+  thread. With one core online, a busiest-core average of at least 90% can also start the hold.
+  Sustained aggregate work determines how many cores to add. Queue pressure or a single-core
+  hotspot alone adds one core.
 - **Offline.** Remove one core after `CoreDownHoldMs` of continuous demand below
-  `0.8 × TargetUtilization` of the remaining cores' capacity at the efficiency knee. Both the
-  measured and predicted work rates must fit. If the current frequency is insufficient at the
-  lower core count, first raise it and wait until that frequency is observed.
+  `0.8 × TargetUtilization` of the remaining cores' capacity at the efficiency knee. The latest,
+  windowed and predicted work rates must fit. A two-to-one transition also requires the busiest
+  core to be below 90%. The chosen frequency must cover total demand on the remaining cores and
+  the demand of the busiest core. If necessary, raise the frequency and wait for readback first.
 - **Cooldown.** `CoreCooldownMs` starts on a confirmed online-mask change. Topology changes reset
-  the load baseline and predictor. Unusable observations reset pending windows. Normal core
-  changes share the same cooldown. Explicit core-count bounds and the thermal core ceiling apply
-  immediately, including when load counters are unavailable.
+  the load baseline and predictor. Pending decisions also reset when telemetry, options or effective
+  bounds invalidate their evidence. Normal core changes share the same cooldown. Explicit bounds
+  and thermal limits apply immediately, including when load counters are unavailable.
 
 Cores come online from the lowest index up and go offline from the highest index down. CPU0 stays
 online unless `AllowCpu0Offline=1`. The scheduler publishes an immutable status snapshot every
@@ -119,7 +126,7 @@ is rejected.
 | `PredictionHorizonMs` | `200` | how far ahead the predictor looks |
 | `EwmaAlpha` | `0.5` | smoothing factor of the level |
 | `TrendBeta` | `0.2` | smoothing factor of the trend |
-| `SpikeThreshold` | `25` | overshoot that bypasses the hold times, in percentage points |
+| `SpikeThreshold` | `25` | percentage points above `TargetUtilization` at which a busiest-core sample window interrupts the frequency-down hold; capped at 100% |
 | `SkipInefficientFrequencies` | `1` | keep only the floor, the knee and the maximum |
 | `VoltageTableMicrovolts` | empty | `frequencyHz:microvolts` pairs that override the device |
 | `OnBatteryMaxFreqKHz` | `0` | frequency cap while on battery; `0` disables it |

@@ -65,6 +65,36 @@ public readonly record struct PolicyContext(
     /// <summary>Gets whether measured saturation coincides with runnable tasks waiting for an online core.</summary>
     public bool SaturatedAndQueued { get; init; }
 
+    /// <summary>
+    /// Gets whether the metric window that produced the work rates is complete. An incomplete
+    /// window suspends core changes and lets the engine raise the frequency from the instantaneous
+    /// reading instead of waiting for a hold time.
+    /// </summary>
+    public bool LoadWindowReady { get; init; } = true;
+
+    /// <summary>
+    /// Gets the work rate measured over a complete window in kilohertz, or <see langword="null"/>
+    /// when only the instantaneous <see cref="MeasuredWorkRateKHz"/> is available. The window rate
+    /// drives the core-up threshold and the core-up size; the instantaneous rate stays the raw
+    /// per-sample value.
+    /// </summary>
+    public double? WindowWorkRateKHz { get; init; }
+
+    /// <summary>
+    /// Gets the work rate of the busiest core over the current window in kilohertz, or zero when the
+    /// signal is unavailable. A non-finite or negative value is ignored. Every frequency the engine
+    /// selects must let that core run, so the shared frequency serves a hot single core as well as
+    /// the aggregate.
+    /// </summary>
+    public double HottestWorkRateKHz { get; init; }
+
+    /// <summary>
+    /// Gets whether one core is hot enough that the scheduler should add a core when only one is
+    /// online and must not drop from two cores to one. Above two cores the aggregate rules decide,
+    /// and the caller decides when the signal applies at all.
+    /// </summary>
+    public bool HotCore { get; init; }
+
     /// <summary>Gets how long the core-up condition must remain true.</summary>
     public TimeSpan CoreUpHold { get; init; } = TimeSpan.FromMilliseconds(500);
 
@@ -184,7 +214,8 @@ public sealed class CpuPolicyEngine
 
         if (!context.MetricsValid || currentCores <= 0 || currentFrequency <= 0 ||
             !double.IsFinite(context.MeasuredWorkRateKHz) || context.MeasuredWorkRateKHz < 0 ||
-            !double.IsFinite(context.PredictedWorkRateKHz) || context.PredictedWorkRateKHz < 0)
+            !double.IsFinite(context.PredictedWorkRateKHz) || context.PredictedWorkRateKHz < 0 ||
+            !IsUsableWorkRate(context.WindowWorkRateKHz))
         {
             ResetPending();
             return BuildDecision(context, currentFrequency, currentCores, "invalid-metrics");
@@ -196,20 +227,37 @@ public sealed class CpuPolicyEngine
             return BuildDecision(context, currentFrequency, currentCores, "no-candidates");
         }
 
-        var demand = Math.Max(context.MeasuredWorkRateKHz, context.PredictedWorkRateKHz);
-        var coreUpRequired = currentCores < maximumCores && (context.SaturatedAndQueued ||
-            context.MeasuredWorkRateKHz > WorkCapacity(currentCores, maximumFrequency, context.TargetUtilization));
-        var coreDownPossible = currentCores > minimumCores && !context.SaturatedAndQueued &&
+        var workRate = EffectiveWorkRate(context);
+        var demand = Math.Max(Math.Max(context.MeasuredWorkRateKHz, workRate), context.PredictedWorkRateKHz);
+        var windowReady = context.LoadWindowReady;
+        var overloaded = workRate > WorkCapacity(currentCores, maximumFrequency, context.TargetUtilization);
+        var hotSingleCore = context.HotCore && currentCores == 1;
+        var coreUpRequired = windowReady && currentCores < maximumCores &&
+            (overloaded || hotSingleCore || context.SaturatedAndQueued);
+        var coreDownPossible = windowReady && currentCores > minimumCores &&
+            !context.SaturatedAndQueued && (currentCores != 2 || !context.HotCore) &&
             demand < WorkCapacity(currentCores - 1, knee, context.TargetUtilization) * CoreDownUtilizationFactor;
         var coreUpReady = Held(ref _coreUpSince, coreUpRequired, context.Now, context.CoreUpHold);
         var coreDownReady = Held(ref _coreDownSince, coreDownPossible, context.Now, context.CoreDownHold);
         var cooldownActive = _lastCoreChange is { } last && context.Now - last < context.CoreCooldown;
 
-        if (coreUpReady && !cooldownActive &&
-            SelectLadderStep(context, frequencies, currentCores + 1, maximumCores, demand) is { } increase)
+        if (coreUpReady && !cooldownActive)
         {
+            // The prediction may raise the frequency, but it never decides how many cores are needed:
+            // only the measured overload is allowed to size the increase, and a single hot core or a
+            // sustained queue adds exactly one.
+            var desiredCores = overloaded
+                ? Math.Clamp(
+                    RequiredCoreCount(workRate, maximumFrequency, context.TargetUtilization),
+                    currentCores + 1,
+                    maximumCores)
+                : Math.Min(currentCores + 1, maximumCores);
+            // The core count follows the actual rate, but the frequency shared by the new core count
+            // must also serve the prediction and the instantaneous reading.
+            var neededFrequency = FindAdequateFrequency(context, frequencies, desiredCores, demand, maximumFrequency);
+
             _frequencyDownSince = null;
-            return BuildDecision(context, Math.Max(currentFrequency, increase.FrequencyKHz), increase.OnlineCores, "core-up");
+            return BuildDecision(context, Math.Max(currentFrequency, neededFrequency), desiredCores, "core-up");
         }
 
         if (coreDownReady && !cooldownActive)
@@ -226,7 +274,7 @@ public sealed class CpuPolicyEngine
             return BuildDecision(context, currentFrequency, remainingCores, "core-down");
         }
 
-        return DecideFrequency(context, frequencies, minimumCores, maximumCores, maximumFrequency, demand, cooldownActive);
+        return DecideFrequency(context, frequencies, maximumFrequency, demand, cooldownActive);
     }
 
     /// <summary>Returns the greatest permitted setting within the knee or the minimum permitted setting.</summary>
@@ -311,6 +359,72 @@ public sealed class CpuPolicyEngine
         return (double)cores * frequency * utilization;
     }
 
+    /// <summary>Checks whether a core count at a frequency can serve the aggregate and the hot core.</summary>
+    /// <param name="context">State and limits of the iteration.</param>
+    /// <param name="cores">Number of online cores the frequency would be shared by.</param>
+    /// <param name="frequency">Frequency in kilohertz.</param>
+    /// <param name="demand">Aggregate work rate to serve in kilohertz.</param>
+    /// <returns>
+    /// <see langword="true"/> when the aggregate fits the target utilization and the busiest core
+    /// still fits a single core at that frequency and the same target utilization.
+    /// </returns>
+    private static bool ServesDemand(PolicyContext context, int cores, int frequency, double demand)
+    {
+        return demand <= WorkCapacity(cores, frequency, context.TargetUtilization) &&
+            UsableHotWorkRate(context) <= WorkCapacity(1, frequency, context.TargetUtilization);
+    }
+
+    /// <summary>Returns the work rate the core-up rules must use.</summary>
+    /// <param name="context">State and limits of the iteration.</param>
+    /// <returns>The window rate when the caller supplied one, otherwise the instantaneous rate.</returns>
+    private static double EffectiveWorkRate(PolicyContext context)
+    {
+        return context.WindowWorkRateKHz ?? context.MeasuredWorkRateKHz;
+    }
+
+    /// <summary>Checks whether an optional work rate can be used.</summary>
+    /// <param name="workRate">Work rate to check, or <see langword="null"/> when it is absent.</param>
+    /// <returns><see langword="true"/> when the rate is absent or a finite non-negative number.</returns>
+    private static bool IsUsableWorkRate(double? workRate)
+    {
+        return workRate is not { } value || (double.IsFinite(value) && value >= 0.0);
+    }
+
+    /// <summary>Returns the hot-core rate when the caller supplied a usable value.</summary>
+    /// <param name="context">State and limits of the iteration.</param>
+    /// <returns>The hot-core rate in kilohertz, or zero when it is unavailable.</returns>
+    private static double UsableHotWorkRate(PolicyContext context)
+    {
+        var workRate = context.HottestWorkRateKHz;
+
+        return double.IsFinite(workRate) && workRate > 0.0 ? workRate : 0.0;
+    }
+
+    /// <summary>Calculates how many cores are needed to serve a work rate at the target utilization.</summary>
+    /// <param name="workRate">Measured work rate in kilohertz.</param>
+    /// <param name="frequency">Highest allowed frequency in kilohertz.</param>
+    /// <param name="utilization">Fraction of total capacity available at the target utilization.</param>
+    /// <returns>The smallest whole core count that serves the work rate, never below one.</returns>
+    private static int RequiredCoreCount(double workRate, int frequency, double utilization)
+    {
+        var perCore = WorkCapacity(1, frequency, utilization);
+
+        if (perCore <= 0.0)
+        {
+            return 1;
+        }
+
+        var required = Math.Ceiling(workRate / perCore);
+
+        // Clamp in the floating point domain so a huge finite rate cannot overflow the cast.
+        if (!double.IsFinite(required) || required >= int.MaxValue)
+        {
+            return int.MaxValue;
+        }
+
+        return Math.Max(1, (int)required);
+    }
+
     /// <summary>Checks a frequency against the effective hard bounds.</summary>
     /// <param name="context">State and limits of the iteration.</param>
     /// <param name="frequency">Frequency in kilohertz.</param>
@@ -318,48 +432,6 @@ public sealed class CpuPolicyEngine
     private static bool IsWithinFrequencyLimits(PolicyContext context, int frequency)
     {
         return frequency > 0 && frequency >= context.MinFrequencyKHz && frequency <= context.MaxFrequencyKHz;
-    }
-
-    /// <summary>Chooses the first sufficient permitted ladder step, falling back to the greatest usable capacity.</summary>
-    /// <param name="context">State and limits of the iteration.</param>
-    /// <param name="frequencies">Allowed frequency settings.</param>
-    /// <param name="minimumCores">Lowest permissible candidate count for this decision.</param>
-    /// <param name="maximumCores">Highest permissible candidate count for this decision.</param>
-    /// <param name="demand">Work rate to serve in kilohertz.</param>
-    /// <returns>The selected step, or <see langword="null"/> when there is no permitted step.</returns>
-    private static PolicyCandidate? SelectLadderStep(
-        PolicyContext context,
-        IReadOnlyList<int> frequencies,
-        int minimumCores,
-        int maximumCores,
-        double demand)
-    {
-        PolicyCandidate? largest = null;
-        var largestCapacity = 0.0;
-
-        foreach (var step in context.Ladder)
-        {
-            if (step.OnlineCores < minimumCores || step.OnlineCores > maximumCores ||
-                !IsWithinFrequencyLimits(context, step.FrequencyKHz) || !frequencies.Contains(step.FrequencyKHz))
-            {
-                continue;
-            }
-
-            var capacity = WorkCapacity(step.OnlineCores, step.FrequencyKHz, context.TargetUtilization);
-
-            if (demand <= capacity)
-            {
-                return step;
-            }
-
-            if (largest is null || capacity > largestCapacity)
-            {
-                largest = step;
-                largestCapacity = capacity;
-            }
-        }
-
-        return largest;
     }
 
     /// <summary>Finds the lowest allowed frequency sufficient for a fixed core count.</summary>
@@ -381,7 +453,7 @@ public sealed class CpuPolicyEngine
         foreach (var frequency in frequencies)
         {
             if (frequency < best && IsWithinFrequencyLimits(context, frequency) &&
-                demand <= WorkCapacity(cores, frequency, context.TargetUtilization))
+                ServesDemand(context, cores, frequency, demand))
             {
                 best = frequency;
             }
@@ -393,8 +465,6 @@ public sealed class CpuPolicyEngine
     /// <summary>Chooses a frequency without changing the observed core count.</summary>
     /// <param name="context">State and limits of the iteration.</param>
     /// <param name="frequencies">Available frequency settings.</param>
-    /// <param name="minimumCores">Lowest allowable core count.</param>
-    /// <param name="maximumCores">Highest allowable core count.</param>
     /// <param name="maximumFrequency">Highest allowed frequency in kilohertz.</param>
     /// <param name="demand">Work rate to serve in kilohertz.</param>
     /// <param name="cooldownActive">Whether core changes are temporarily suppressed.</param>
@@ -402,19 +472,19 @@ public sealed class CpuPolicyEngine
     private PolicyDecision DecideFrequency(
         PolicyContext context,
         IReadOnlyList<int> frequencies,
-        int minimumCores,
-        int maximumCores,
         int maximumFrequency,
         double demand,
         bool cooldownActive)
     {
         var currentFrequency = context.CurrentFrequencyKHz;
         var currentCores = context.CurrentOnlineCores;
-        var step = SelectLadderStep(context, frequencies, minimumCores, maximumCores, demand);
-        var target = step is { } selected && selected.OnlineCores == currentCores &&
-            demand <= WorkCapacity(currentCores, selected.FrequencyKHz, context.TargetUtilization)
-            ? selected.FrequencyKHz
-            : FindAdequateFrequency(context, frequencies, currentCores, demand, maximumFrequency);
+
+        if (!context.LoadWindowReady)
+        {
+            return DecideFrequencyWithoutWindow(context, frequencies, maximumFrequency);
+        }
+
+        var target = FindAdequateFrequency(context, frequencies, currentCores, demand, maximumFrequency);
         var down = 0;
 
         if (target < currentFrequency && !context.Spike && !context.SaturatedAndQueued)
@@ -461,6 +531,38 @@ public sealed class CpuPolicyEngine
         }
 
         return BuildDecision(context, currentFrequency, currentCores, "steady");
+    }
+
+    /// <summary>Raises the frequency from the instantaneous reading while no complete window exists.</summary>
+    /// <remarks>
+    /// Without a complete window there is no reliable history, so the engine never lowers the
+    /// frequency, never keeps a lower-frequency hold armed and never sizes a core change from it. It
+    /// only reacts to the instantaneous rate and to the optional hot-core rate, which the caller
+    /// supplies before the window becomes ready.
+    /// </remarks>
+    /// <param name="context">State and limits of the iteration.</param>
+    /// <param name="frequencies">Available frequency settings.</param>
+    /// <param name="maximumFrequency">Highest allowed frequency in kilohertz.</param>
+    /// <returns>The state to apply.</returns>
+    private PolicyDecision DecideFrequencyWithoutWindow(
+        PolicyContext context,
+        IReadOnlyList<int> frequencies,
+        int maximumFrequency)
+    {
+        _frequencyDownSince = null;
+        _pendingFrequencyDownKHz = 0;
+
+        var currentFrequency = context.CurrentFrequencyKHz;
+        var currentCores = context.CurrentOnlineCores;
+        var workRate = Math.Max(context.MeasuredWorkRateKHz, UsableHotWorkRate(context));
+        var target = FindAdequateFrequency(context, frequencies, currentCores, workRate, maximumFrequency);
+
+        if (target > currentFrequency)
+        {
+            return BuildDecision(context, target, currentCores, "escalate");
+        }
+
+        return BuildDecision(context, currentFrequency, currentCores, "hold");
     }
 
     /// <summary>Builds a decision relative to the latest observations without updating hold or cooldown state.</summary>

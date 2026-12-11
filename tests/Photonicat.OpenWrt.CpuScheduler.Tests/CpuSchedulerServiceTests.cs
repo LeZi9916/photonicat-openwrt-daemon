@@ -116,20 +116,114 @@ public sealed class CpuSchedulerServiceTests
         Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
     }
 
-    [Fact]
-    public void Tick_SaturatedCoresWithQueuedProcesses_EscalatesBeyondTheMeasuredUtilization()
+    /// <summary>Corroborated queue pressure brings one additional core online without inflating reported work.</summary>
+    [Theory]
+    [InlineData(19, 11, 4, true)]
+    [InlineData(18, 12, 4, false)]
+    [InlineData(19, 11, 3, false)]
+    public void Tick_SustainedQueueAtCapacity_RequiresNinetyFivePercentAndReportsMeasuredWork(
+        int hotBusy, int otherBusy, int runnable, bool addsCore)
     {
-        var fixture = new Fixture(new CpuSchedulerOptions { MinOnlineCores = 1, MaxOnlineCores = 4 });
-        fixture.Frequency.OnlineCpus.Remove(3);
-        fixture.Frequency.OnlineCpus.Remove(2);
-        fixture.Service.TryEnable(out _);
+        using var fixture = new Fixture(new CpuSchedulerOptions { MaxFrequencyKHz = 1416000 });
+        fixture.Frequency.OnlineCpus.RemoveRange(2, 2);
+        Assert.True(fixture.Service.TryEnable(out _));
+        (long Busy, long Idle)[] load = [(hotBusy, 20 - hotBusy), (otherBusy, 20 - otherBusy)];
 
-        fixture.Sample(100, 0, runnable: 4, iterations: 6);
+        for (var index = 0; index < 8; index++)
+        {
+            fixture.SamplePerCore(load, runnable: index % 3 == 0 ? 2 : runnable);
+        }
+
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
+        Assert.Equal(2124000.0, fixture.Service.GetStatus().MeasuredWorkRateKHz, precision: 4);
+        Assert.Equal(2124000.0, fixture.Service.GetStatus().PredictedWorkRateKHz, precision: 4);
+
+        fixture.SamplePerCore(load, runnable: runnable);
+
+        Assert.Equal(addsCore ? [0, 1, 2] : [0, 1], fixture.Frequency.OnlineCpus);
+        Assert.Equal(addsCore, fixture.Service.GetStatus().LastDecisionReason == "core-up");
+        Assert.Equal(2124000.0, fixture.Service.GetStatus().MeasuredWorkRateKHz, precision: 4);
+    }
+
+    /// <summary>A single sampled jump in runnable count does not turn a hotspot into parallel demand.</summary>
+    [Fact]
+    public void Tick_MigratingHotspotAndTransientQueue_KeepsCoreCountAndFrequency()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions
+        {
+            MaxFrequencyKHz = 1416000,
+            VoltageTableMicrovolts = "408000000:850000;600000000:850000;816000000:850000;1104000000:900000;1416000000:1025000",
+        });
+        fixture.Frequency.OnlineCpus.Remove(3);
+        fixture.Frequency.CurrentFrequencyKHz = 408000;
+        Assert.True(fixture.Service.TryEnable(out _));
+        (long Busy, long Idle)[] onCpu0 = [(10, 0), (0, 10), (0, 10)];
+        (long Busy, long Idle)[] onCpu1 = [(0, 10), (9, 1), (0, 10)];
+
+        for (var index = 0; index < 45; index++)
+        {
+            fixture.SamplePerCore(index % 2 == 0 ? onCpu0 : onCpu1, runnable: index % 5 == 0 ? 12 : 2);
+        }
+
+        Assert.Equal([0, 1, 2], fixture.Frequency.OnlineCpus);
+        Assert.Equal(816000, fixture.Service.GetStatus().SweetSpotFrequencyKHz);
+        Assert.Equal(1416000, fixture.Frequency.CurrentFrequencyKHz);
+        var fastestWrite = fixture.Frequency.SetSpeedWrites.IndexOf(1416000);
+        Assert.True(fastestWrite >= 0);
+        Assert.All(fixture.Frequency.SetSpeedWrites.Skip(fastestWrite), frequency => Assert.Equal(1416000, frequency));
+        Assert.Equal(1416000.0, fixture.Service.GetStatus().MeasuredWorkRateKHz);
+    }
+
+    /// <summary>Quantized 90% samples add one spare core and keep it while a hotspot persists.</summary>
+    [Fact]
+    public void Tick_OneOnlineCoreAtNinetyPercent_AddsOneAndKeepsItWhileHot()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions
+        {
+            MaxFrequencyKHz = 1416000,
+            TargetUtilization = 95,
+            CoreDownHoldMs = 500,
+        });
+        fixture.Frequency.OnlineCpus.RemoveRange(1, 3);
+        fixture.Frequency.CurrentFrequencyKHz = 408000;
+        Assert.True(fixture.Service.TryEnable(out _));
+        (long Busy, long Idle)[] load = [(9, 1), (0, 10), (0, 10), (0, 10)];
+
+        for (var index = 0; index < 8; index++)
+        {
+            fixture.SamplePerCore(load, runnable: 2);
+        }
+
+        Assert.Equal([0], fixture.Frequency.OnlineCpus);
+        fixture.SamplePerCore(load, runnable: 2);
         Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
 
-        fixture.Sample(100, 0, runnable: 4);
-        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
-        Assert.Equal(1992000, fixture.Frequency.SetSpeedWrites[^1]);
+        for (var index = 0; index < 40; index++)
+        {
+            fixture.SamplePerCore(load, runnable: 2);
+        }
+
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
+        Assert.Equal([(1, true)], fixture.Frequency.OnlineWrites);
+    }
+
+    /// <summary>A telemetry gap discards both the ready load window and its pending core-up time.</summary>
+    [Fact]
+    public void Tick_SampleGap_RestartsCoreUpEvidence()
+    {
+        using var fixture = new Fixture(new CpuSchedulerOptions { MaxFrequencyKHz = 1416000 });
+        fixture.Frequency.OnlineCpus.RemoveRange(1, 3);
+        Assert.True(fixture.Service.TryEnable(out _));
+
+        fixture.Sample(100, 0, iterations: 8);
+        Assert.Equal([0], fixture.Frequency.OnlineCpus);
+        fixture.Clock.Advance(300_000);
+
+        fixture.Sample(100, 0, iterations: 8);
+        Assert.Equal([0], fixture.Frequency.OnlineCpus);
+
+        fixture.Sample(100, 0);
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
     }
 
     [Fact]
@@ -145,7 +239,10 @@ public sealed class CpuSchedulerServiceTests
         Assert.Equal(1992000, fixture.Frequency.CurrentFrequencyKHz);
 
         fixture.Sample(100, 0, runnable: 2, iterations: 6);
-        Assert.Equal([0, 1, 2, 3], fixture.Frequency.OnlineCpus);
+        Assert.Equal([0, 1], fixture.Frequency.OnlineCpus);
+
+        fixture.Sample(100, 0, runnable: 2);
+        Assert.Equal([0, 1, 2], fixture.Frequency.OnlineCpus);
     }
 
     [Fact]
@@ -154,7 +251,7 @@ public sealed class CpuSchedulerServiceTests
         var fixture = new Fixture();
         fixture.Service.TryEnable(out _);
 
-        fixture.Sample(5, 95, iterations: 151);
+        fixture.Sample(5, 95, iterations: 153);
         Assert.Equal(4, fixture.Frequency.OnlineCpus.Count);
         Assert.Equal(408000, fixture.Frequency.CurrentFrequencyKHz);
 
@@ -452,12 +549,13 @@ public sealed class CpuSchedulerServiceTests
     [Fact]
     public void Tick_PartialCoreUp_UsesObservedMaskAndKeepsCooldownOnHotUpdate()
     {
-        using var fixture = new Fixture(new CpuSchedulerOptions { CoreUpHoldMs = 0 });
+        using var fixture = new Fixture(new CpuSchedulerOptions { CoreUpHoldMs = 0, TargetUtilization = 30 });
         fixture.Frequency.OnlineCpus.RemoveRange(1, 3);
+        fixture.Frequency.CurrentFrequencyKHz = 1992000;
         fixture.Frequency.FailingCpus.Add(1);
         Assert.True(fixture.Service.TryEnable(out _));
 
-        fixture.Sample(100, 0, runnable: 4, iterations: 2);
+        fixture.Sample(100, 0, runnable: 4, iterations: 4);
 
         Assert.Equal([0, 2, 3], fixture.Service.GetStatus().OnlineCpus);
         Assert.Equal(4, fixture.Service.GetStatus().TargetOnlineCores);
@@ -622,6 +720,16 @@ public sealed class CpuSchedulerServiceTests
                 Service.Tick();
                 Clock.Advance(100_000);
             }
+        }
+
+        /// <summary>Feeds a differential sample with independent per-core counters.</summary>
+        /// <param name="deltas">Busy and idle ticks gained by each CPU.</param>
+        /// <param name="runnable">Number of runnable processes reported with the sample.</param>
+        public void SamplePerCore(IReadOnlyList<(long Busy, long Idle)> deltas, int runnable = 1)
+        {
+            Metrics.Enqueue(deltas, runnable);
+            Service.Tick();
+            Clock.Advance(100_000);
         }
 
         public void Dispose()

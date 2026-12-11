@@ -67,13 +67,13 @@ public sealed class CpuLoadCalculator
                 var busy = counters.Busy - previous.Busy;
                 var total = counters.Total - previous.Total;
 
-                if (busy < 0 || total <= 0)
+                if (busy < 0 || total <= 0 || busy > total)
                 {
                     hasDelta = false;
                 }
                 else
                 {
-                    value = Math.Clamp((double)busy / total, 0.0, 1.0);
+                    value = (double)busy / total;
                 }
             }
 

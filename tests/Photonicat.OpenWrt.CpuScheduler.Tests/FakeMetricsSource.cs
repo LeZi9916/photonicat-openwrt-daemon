@@ -21,17 +21,26 @@ public sealed class FakeMetricsSource : ICpuMetricsSource
     /// <param name="runningProcesses">Number of runnable processes the sample reports.</param>
     public void Enqueue(long busyPerCpu, long idlePerCpu, int runningProcesses = 1)
     {
+        Enqueue([(busyPerCpu, idlePerCpu), (busyPerCpu, idlePerCpu), (busyPerCpu, idlePerCpu), (busyPerCpu, idlePerCpu)], runningProcesses);
+    }
+
+    /// <summary>Queues one set of per-core counter increments.</summary>
+    /// <param name="deltas">The busy and idle increments by CPU index.</param>
+    /// <param name="runningProcesses">Number of runnable threads reported in the sample.</param>
+    public void Enqueue(IReadOnlyList<(long Busy, long Idle)> deltas, int runningProcesses)
+    {
         var cpus = new List<CpuTimeCounters>();
 
-        for (var cpu = 0; cpu < 4; cpu++)
+        for (var cpu = 0; cpu < deltas.Count; cpu++)
         {
             var previous = FindPrevious(cpu);
+            var (busy, idle) = deltas[cpu];
             cpus.Add(new CpuTimeCounters(
                 cpu,
-                previous.User + busyPerCpu,
+                previous.User + busy,
                 0,
                 0,
-                previous.Idle + idlePerCpu,
+                previous.Idle + idle,
                 0,
                 0,
                 0,
